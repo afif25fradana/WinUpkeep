@@ -1,0 +1,141 @@
+namespace WinUpkeep.Tests.Services;
+
+using WinUpkeep.Core.Models;
+using WinUpkeep.Core.Services;
+
+public sealed class NpmOutdatedParserTests
+{
+    private const string SampleOutdatedJson = """
+        {
+          "@ast-grep/cli": {
+            "current": "0.51.0",
+            "wanted": "0.51.0",
+            "latest": "0.52.0",
+            "dependent": "global"
+          },
+          "npm": {
+            "current": "10.8.0",
+            "wanted": "10.8.2",
+            "latest": "10.8.2",
+            "dependent": "global"
+          }
+        }
+        """;
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ParseOutdatedJson_ValidJsonOnExitCode0And1_ParsesPackagesIdentically(int exitCode)
+    {
+        var packages = NpmOutdatedParser.ParseOutdatedJson(SampleOutdatedJson, exitCode);
+
+        Assert.Equal(2, packages.Count);
+
+        var astGrep = packages[0];
+        Assert.Equal(PackageSource.NpmGlobal, astGrep.Source);
+        Assert.Equal("@ast-grep/cli", astGrep.Id);
+        Assert.Equal("@ast-grep/cli", astGrep.Name);
+        Assert.Equal("0.51.0", astGrep.InstalledVersion);
+        Assert.Equal("0.51.0", astGrep.WantedVersion);
+        Assert.Equal("0.52.0", astGrep.AvailableVersion);
+        Assert.True(astGrep.IsMajorUpdate);
+
+        var npm = packages[1];
+        Assert.Equal(PackageSource.NpmGlobal, npm.Source);
+        Assert.Equal("npm", npm.Id);
+        Assert.Equal("npm", npm.Name);
+        Assert.Equal("10.8.0", npm.InstalledVersion);
+        Assert.Equal("10.8.2", npm.WantedVersion);
+        Assert.Equal("10.8.2", npm.AvailableVersion);
+        Assert.False(npm.IsMajorUpdate);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_MissingCurrentField_SetsInstalledVersionToUnknown()
+    {
+        const string json = """
+            {
+              "some-tool": {
+                "wanted": "1.2.0",
+                "latest": "1.3.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+
+        Assert.Single(packages);
+        Assert.Equal("some-tool", packages[0].Id);
+        Assert.Equal("Unknown", packages[0].InstalledVersion);
+        Assert.Equal("1.3.0", packages[0].AvailableVersion);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("{}")]
+    public void ParseOutdatedJson_EmptyPayloads_ReturnsEmptyList(string stdout)
+    {
+        var packages = NpmOutdatedParser.ParseOutdatedJson(stdout, 0);
+        Assert.Empty(packages);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_NonJsonErrorOutput_ReturnsEmptyListWithoutCrashing()
+    {
+        const string errorOutput = "npm ERR! code ENOENT\nnpm ERR! syscall spawn git";
+        var packages = NpmOutdatedParser.ParseOutdatedJson(errorOutput, 1);
+        Assert.Empty(packages);
+    }
+
+    [Theory]
+    [InlineData("@-bad/pkg")]
+    [InlineData("owner/repo")]
+    [InlineData("../relative-pkg")]
+    [InlineData("/absolute/pkg")]
+    [InlineData("-leading-dash")]
+    [InlineData("pkg with space")]
+    public void ParseOutdatedJson_SecurityValidation_RejectsInvalidPackageNames(string maliciousPackageName)
+    {
+        string json = $$"""
+            {
+              "{{maliciousPackageName}}": {
+                "current": "1.0.0",
+                "wanted": "1.1.0",
+                "latest": "1.1.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+        Assert.Empty(packages);
+    }
+
+    [Theory]
+    [InlineData("1.0.0; calc.exe")]
+    [InlineData("1.0.0 & dir")]
+    [InlineData("1.0.0 | whoami")]
+    [InlineData("`rm -rf /`")]
+    public void ParseOutdatedJson_SecurityValidation_RejectsInjectedVersionMetacharacters(string maliciousVersion)
+    {
+        string json = $$"""
+            {
+              "safe-package": {
+                "current": "1.0.0",
+                "wanted": "1.0.0",
+                "latest": "{{maliciousVersion}}"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+        Assert.Empty(packages);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_UnexpectedExitCode_ReturnsEmptyList()
+    {
+        var packages = NpmOutdatedParser.ParseOutdatedJson(SampleOutdatedJson, exitCode: 127);
+        Assert.Empty(packages);
+    }
+}
