@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WinUpkeep/WinUpkeep.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WinUpkeep.Tests/WinUpkeep.Tests.csproj" />
+  </Folder>
+</Solution>
