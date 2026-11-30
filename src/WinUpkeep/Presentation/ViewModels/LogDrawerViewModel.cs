@@ -11,7 +11,7 @@ public sealed partial class LogDrawerViewModel : ObservableObject
     internal const int MaxEntries = 5000;
 
     [ObservableProperty]
-    private bool _isExpanded = true;
+    private bool _isExpanded;
 
     public LogDrawerViewModel()
     {

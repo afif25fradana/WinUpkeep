@@ -4,6 +4,7 @@
                  xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
                  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:views="clr-namespace:WinUpkeep.Presentation.Views"
                  Title="WinUpkeep"
                  Width="1120"
                  Height="740"
@@ -15,24 +16,24 @@
                  WindowCornerPreference="Round"
                  Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                  mc:Ignorable="d">
-    <Grid>
+    <Grid Margin="12,0,12,12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <ui:TitleBar Grid.Row="0" Title="WinUpkeep" />
 
-        <Grid Grid.Row="1" Margin="24">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                <ui:TextBlock Text="WinUpkeep"
-                              FontTypography="Title"
-                              HorizontalAlignment="Center" />
-                <ui:TextBlock Text="Windows 11 Package &amp; Cache Maintenance Utility"
-                              Margin="0,8,0,0"
-                              Appearance="Secondary"
-                              HorizontalAlignment="Center" />
-            </StackPanel>
-        </Grid>
+        <TabControl Grid.Row="1" Margin="0,4,0,0">
+            <TabItem Header="Updates">
+                <views:UpdatesView DataContext="{Binding Updates}" />
+            </TabItem>
+            <TabItem Header="npx Cache">
+                <views:NpxCacheView DataContext="{Binding NpxCache}" />
+            </TabItem>
+        </TabControl>
+
+        <views:LogDrawerView Grid.Row="2" DataContext="{Binding LogDrawer}" />
     </Grid>
 </ui:FluentWindow>

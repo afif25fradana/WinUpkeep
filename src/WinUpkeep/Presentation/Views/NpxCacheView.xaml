@@ -1,0 +1,163 @@
+<UserControl x:Class="WinUpkeep.Presentation.Views.NpxCacheView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:conv="clr-namespace:WinUpkeep.Presentation.Converters"
+             mc:Ignorable="d"
+             d:DesignHeight="600"
+             d:DesignWidth="1000">
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVisibility" />
+    </UserControl.Resources>
+
+    <Grid Margin="4,12,4,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                <ui:Button Content="Scan"
+                           Appearance="Primary"
+                           MinWidth="90"
+                           Command="{Binding ScanCommand}" />
+                <ui:Button Content="Prune Orphaned"
+                           Margin="8,0,0,0"
+                           Command="{Binding PruneCommand}" />
+            </StackPanel>
+
+            <TextBlock Grid.Column="1"
+                       Margin="16,0"
+                       VerticalAlignment="Center"
+                       Opacity="0.75"
+                       Text="Protected entries are skipped by pruning. Locked entries are marked Active / In Use and left untouched." />
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Cache size:" Opacity="0.7" VerticalAlignment="Center" />
+                <TextBlock Margin="6,0,0,0"
+                           Text="{Binding TotalSizeDisplay}"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <ui:DataGrid Grid.Row="1"
+                     ItemsSource="{Binding Items}"
+                     AutoGenerateColumns="False"
+                     CanUserAddRows="False"
+                     CanUserDeleteRows="False"
+                     CanUserReorderColumns="False"
+                     CanUserResizeRows="False"
+                     IsReadOnly="True"
+                     SelectionMode="Single"
+                     SelectionUnit="FullRow"
+                     HeadersVisibility="Column"
+                     GridLinesVisibility="None"
+                     MinRowHeight="44">
+            <ui:DataGrid.Resources>
+                <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsLockedByRunningProcess}" Value="True">
+                            <Setter Property="Opacity" Value="0.6" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </ui:DataGrid.Resources>
+
+            <ui:DataGrid.Columns>
+                <DataGridTemplateColumn Header="Hash" Width="180">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center"
+                                       Text="{Binding Hash}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="Packages" Width="*">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center"
+                                       Text="{Binding PackagesDisplay}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="Size" Width="90">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center" Text="{Binding TotalSizeDisplay}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="Last Used" Width="150">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center"
+                                       Text="{Binding LastAccessedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm}}"
+                                       Opacity="0.8" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="State" Width="220">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:Badge Content="Orphaned"
+                                          Appearance="Caution"
+                                          Margin="0,0,6,0"
+                                          Visibility="{Binding IsEmptyOrInvalid, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Badge Content="Protected"
+                                          Appearance="Info"
+                                          Margin="0,0,6,0"
+                                          Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Badge Content="Active / In Use"
+                                          Appearance="Success"
+                                          Visibility="{Binding IsLockedByRunningProcess, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="" Width="170">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:Button Content="Protect"
+                                           Appearance="Secondary"
+                                           Command="{Binding DataContext.ToggleProtectedCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                           CommandParameter="{Binding}"
+                                           Visibility="{Binding IsProtected, Converter={StaticResource InverseBoolToVisibility}}" />
+                                <ui:Button Content="Unprotect"
+                                           Appearance="Secondary"
+                                           Command="{Binding DataContext.ToggleProtectedCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                           CommandParameter="{Binding}"
+                                           Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}" />
+                                <ui:Button Content="Delete"
+                                           Appearance="Danger"
+                                           Margin="6,0,0,0"
+                                           Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                           CommandParameter="{Binding}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+            </ui:DataGrid.Columns>
+        </ui:DataGrid>
+    </Grid>
+</UserControl>

@@ -56,4 +56,13 @@ public sealed partial class PackageItemViewModel : ObservableObject
             IsSelected = false;
         }
     }
+
+    partial void OnIsSelectedChanged(bool value)
+    {
+        // The grid keeps the checkbox live on dimmed rows; an ignored package must never re-enter a batch
+        if (value && IsIgnored)
+        {
+            IsSelected = false;
+        }
+    }
 }

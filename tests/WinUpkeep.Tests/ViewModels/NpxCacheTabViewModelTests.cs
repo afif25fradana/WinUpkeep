@@ -161,6 +161,32 @@ public sealed class NpxCacheTabViewModelTests
     }
 
     [Fact]
+    public void LogDrawer_StartsCollapsed()
+    {
+        var vm = new LogDrawerViewModel();
+
+        Assert.False(vm.IsExpanded);
+        Assert.False(vm.HasEntries);
+    }
+
+    [Fact]
+    public async Task DeleteItem_LockedRow_DoesNotCallService()
+    {
+        _cache.ScanResults.Add(TestData.Npx("busy", 1024));
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+        row.IsLockedByRunningProcess = true;
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Empty(_cache.DeletedHashes);
+        Assert.Single(vm.Items);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("in use"));
+    }
+
+    [Fact]
     public void FormatSize_CoversByteKilobyteAndMegabyteRanges()
     {
         Assert.Equal("512 B", NpxCacheItemViewModel.FormatSize(512));

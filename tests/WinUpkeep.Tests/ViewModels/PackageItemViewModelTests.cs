@@ -61,6 +61,16 @@ public sealed class PackageItemViewModelTests
     }
 
     [Fact]
+    public void IsSelected_SetTrueWhileIgnored_RevertsToUnchecked()
+    {
+        var vm = new PackageItemViewModel(TestData.WinGet("Git.Git"), isIgnored: true);
+
+        vm.IsSelected = true;
+
+        Assert.False(vm.IsSelected);
+    }
+
+    [Fact]
     public void Status_ManualUpgradeRequired_RaisesWarningNotice()
     {
         var vm = new PackageItemViewModel(TestData.WinGet("Discord.Discord"));

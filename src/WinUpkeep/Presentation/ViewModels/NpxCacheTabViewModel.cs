@@ -109,6 +109,16 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
             return;
         }
 
+        if (row.IsLockedByRunningProcess)
+        {
+            _log.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                row.Hash,
+                "Entry is in use by a running process; close it before deleting.",
+                IsError: true));
+            return;
+        }
+
         IsBusy = true;
         try
         {
