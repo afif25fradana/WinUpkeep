@@ -1,0 +1,435 @@
+namespace WinUpkeep.Presentation.ViewModels;
+
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using WinUpkeep.Core.Interfaces;
+using WinUpkeep.Core.Models;
+
+public sealed partial class UpdatesTabViewModel : ObservableObject
+{
+    private readonly IReadOnlyList<IUpdateDiscoveryService> _discoveryServices;
+    private readonly IReadOnlyList<IPackageExecutionService> _executionServices;
+    private readonly IElevatedExecutionService _elevatedExecution;
+    private readonly ISettingsRepository _settingsRepository;
+    private readonly IProgress<OperationLogEvent> _log;
+
+    private AppSettings _settings = new();
+    private CancellationTokenSource? _batchCts;
+    private bool _isInitializing;
+
+    public UpdatesTabViewModel(
+        IReadOnlyList<IUpdateDiscoveryService> discoveryServices,
+        IReadOnlyList<IPackageExecutionService> executionServices,
+        IElevatedExecutionService elevatedExecution,
+        ISettingsRepository settingsRepository,
+        IProgress<OperationLogEvent> log)
+    {
+        _discoveryServices = discoveryServices ?? throw new ArgumentNullException(nameof(discoveryServices));
+        _executionServices = executionServices ?? throw new ArgumentNullException(nameof(executionServices));
+        _elevatedExecution = elevatedExecution ?? throw new ArgumentNullException(nameof(elevatedExecution));
+        _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+    }
+
+    public ObservableCollection<PackageItemViewModel> Packages { get; } = new();
+
+    public ObservableCollection<PackageItemViewModel> VisiblePackages { get; } = new();
+
+    /// <summary>Setter-driven refresh is started from a property setter, so tests await this instead of racing it.</summary>
+    internal Task? PendingRefresh { get; private set; }
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(
+        nameof(CheckUpdatesCommand),
+        nameof(UpdateSelectedCommand),
+        nameof(UpdateAllElevatedCommand))]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    private bool _showIgnored;
+
+    [ObservableProperty]
+    private string _filterText = string.Empty;
+
+    [ObservableProperty]
+    private bool _includeUnknown;
+
+    [ObservableProperty]
+    private string? _discoveryWarning;
+
+    private bool CanStartBatch => !IsBusy;
+
+    public async Task InitializeAsync(CancellationToken ct = default)
+    {
+        _isInitializing = true;
+        try
+        {
+            _settings = await _settingsRepository.LoadSettingsAsync(ct).ConfigureAwait(true);
+            IncludeUnknown = _settings.IncludeUnknownWinGet;
+        }
+        finally
+        {
+            _isInitializing = false;
+        }
+
+        if (_settings.AutoCheckOnLaunch)
+        {
+            await CheckUpdatesAsync().ConfigureAwait(true);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
+    private async Task CheckUpdatesAsync()
+    {
+        IsBusy = true;
+        DiscoveryWarning = null;
+
+        var previousSelection = Packages
+            .ToDictionary(p => p.CompositeKey, p => p.IsSelected, StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            var discovered = new List<PackageItem>();
+            var failedSources = new List<string>();
+
+            foreach (var service in _discoveryServices)
+            {
+                try
+                {
+                    var items = await service.DiscoverUpdatesAsync(IncludeUnknown).ConfigureAwait(true);
+                    discovered.AddRange(items);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    failedSources.Add(service.Source.ToString());
+                    _log.Report(new OperationLogEvent(
+                        DateTime.UtcNow,
+                        service.Source.ToString(),
+                        $"Discovery failed: {ex.Message}",
+                        IsError: true));
+                }
+            }
+
+            Packages.Clear();
+            var stillSelected = previousSelection;
+            foreach (var item in discovered
+                .OrderBy(p => p.Source)
+                .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var row = new PackageItemViewModel(item, _settings.IgnoredPackages.Contains(item.CompositeKey));
+
+                // Keep the user's manual selection changes across a refresh so a re-check
+                // cannot silently re-arm or drop a package in the next batch
+                if (previousSelection.TryGetValue(row.CompositeKey, out bool wasSelected))
+                {
+                    row.IsSelected = wasSelected && !row.IsIgnored;
+                }
+
+                Packages.Add(row);
+            }
+
+            DiscoveryWarning = failedSources.Count == 0
+                ? null
+                : $"Some ecosystems could not be checked ({string.Join(", ", failedSources)}). See the log.";
+
+            ApplyFilter();
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, "Operation cancelled by user.", IsError: true));
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
+    private async Task UpdateSelectedAsync()
+    {
+        var selected = Packages.Where(p => p.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        await RunBatchAsync(ct => RunInProcessAsync(selected, interactive: false, ct)).ConfigureAwait(true);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
+    private async Task UpdateAllElevatedAsync()
+    {
+        var selected = Packages.Where(p => p.IsSelected).ToList();
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        var winGetRows = selected.Where(r => r.Source == PackageSource.WinGet).ToList();
+        var npmRows = selected.Where(r => r.Source != PackageSource.WinGet).ToList();
+
+        await RunBatchAsync(async ct =>
+        {
+            if (winGetRows.Count > 0)
+            {
+                foreach (var row in winGetRows)
+                {
+                    row.Status = PackageStatus.Installing;
+                }
+
+                var results = await _elevatedExecution
+                    .RunWinGetBatchElevatedAsync(winGetRows.Select(r => r.Model).ToList(), _log, null, ct)
+                    .ConfigureAwait(true);
+
+                foreach (var row in winGetRows)
+                {
+                    if (results.TryGetValue(row.Id, out var result))
+                    {
+                        ApplyResult(row, result);
+                    }
+                    else
+                    {
+                        row.Status = PackageStatus.Failed;
+                        row.ErrorMessage = "Elevated worker returned no result for this package.";
+                    }
+                }
+            }
+
+            // npm self-update last: a self-update would lock binaries the other installs need
+            if (npmRows.Count > 0)
+            {
+                await RunInProcessAsync(npmRows, interactive: false, ct).ConfigureAwait(true);
+            }
+        }).ConfigureAwait(true);
+    }
+
+    [RelayCommand]
+    private async Task RetryInteractiveAsync(PackageItemViewModel? row)
+    {
+        if (row is null || IsBusy)
+        {
+            return;
+        }
+
+        var service = FindExecutionService(row.Source);
+        if (service is null)
+        {
+            Fail(row, $"No execution service for {row.Source}.");
+            return;
+        }
+
+        await RunBatchAsync(async ct =>
+        {
+            row.Status = PackageStatus.Installing;
+            var result = await service.UpgradePackageAsync(row.Model, interactive: true, _log, ct).ConfigureAwait(true);
+            ApplyResult(row, result);
+        }).ConfigureAwait(true);
+    }
+
+    [RelayCommand]
+    private void SelectAll()
+    {
+        foreach (var row in VisiblePackages.Where(r => !r.IsIgnored && !r.RequiresExplicitTarget))
+        {
+            row.IsSelected = true;
+        }
+    }
+
+    [RelayCommand]
+    private void Cancel()
+    {
+        var cts = _batchCts;
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Batch finished between the null check and the cancel
+        }
+    }
+
+    [RelayCommand]
+    private Task IgnoreAsync(PackageItemViewModel? row) => SetIgnoredAsync(row, ignored: true);
+
+    [RelayCommand]
+    private Task UnignoreAsync(PackageItemViewModel? row) => SetIgnoredAsync(row, ignored: false);
+
+    partial void OnShowIgnoredChanged(bool value) => ApplyFilter();
+
+    partial void OnFilterTextChanged(string value) => ApplyFilter();
+
+    partial void OnIncludeUnknownChanged(bool value)
+    {
+        if (_isInitializing)
+        {
+            return;
+        }
+
+        PendingRefresh = ApplyIncludeUnknownAsync(value);
+    }
+
+    private async Task ApplyIncludeUnknownAsync(bool includeUnknown)
+    {
+        try
+        {
+            _settings = SettingsSnapshot.Copy(
+                await _settingsRepository.LoadSettingsAsync().ConfigureAwait(true),
+                includeUnknownWinGet: includeUnknown);
+            await _settingsRepository.SaveSettingsAsync(_settings).ConfigureAwait(true);
+
+            if (IsBusy)
+            {
+                _log.Report(new OperationLogEvent(
+                    DateTime.UtcNow,
+                    string.Empty,
+                    "Include Unknown changed; it applies on the next Check Updates."));
+                return;
+            }
+
+            await CheckUpdatesAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _log.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                string.Empty,
+                $"Could not apply the Include Unknown setting: {ex.Message}",
+                IsError: true));
+        }
+    }
+
+    private async Task SetIgnoredAsync(PackageItemViewModel? row, bool ignored)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        row.IsIgnored = ignored;
+
+        // Reload before writing: the npx tab writes the same file and would otherwise be clobbered
+        _settings = SettingsSnapshot.Copy(await _settingsRepository.LoadSettingsAsync().ConfigureAwait(true));
+        if (ignored)
+        {
+            _settings.IgnoredPackages.Add(row.CompositeKey);
+        }
+        else
+        {
+            _settings.IgnoredPackages.Remove(row.CompositeKey);
+        }
+
+        await _settingsRepository.SaveSettingsAsync(_settings).ConfigureAwait(true);
+        ApplyFilter();
+    }
+
+    private async Task RunBatchAsync(Func<CancellationToken, Task> body)
+    {
+        IsBusy = true;
+        _batchCts = new CancellationTokenSource();
+
+        try
+        {
+            await body(_batchCts.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            SettleInstallingRows(PackageStatus.Cancelled, "Operation cancelled by user.");
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, "Operation cancelled by user.", IsError: true));
+        }
+        catch (Exception ex)
+        {
+            SettleInstallingRows(PackageStatus.Failed, ex.Message);
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, $"Batch aborted: {ex.Message}", IsError: true));
+        }
+        finally
+        {
+            _batchCts.Dispose();
+            _batchCts = null;
+            IsBusy = false;
+        }
+    }
+
+    private async Task RunInProcessAsync(
+        IReadOnlyList<PackageItemViewModel> rows,
+        bool interactive,
+        CancellationToken ct)
+    {
+        foreach (var row in rows.OrderBy(r => IsNpmSelfUpdate(r) ? 1 : 0))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var service = FindExecutionService(row.Source);
+            if (service is null)
+            {
+                Fail(row, $"No execution service for {row.Source}.");
+                continue;
+            }
+
+            row.Status = PackageStatus.Installing;
+            var result = await service.UpgradePackageAsync(row.Model, interactive, _log, ct).ConfigureAwait(true);
+            ApplyResult(row, result);
+        }
+    }
+
+    private IPackageExecutionService? FindExecutionService(PackageSource source) =>
+        _executionServices.FirstOrDefault(s => s.Source == source);
+
+    private static bool IsNpmSelfUpdate(PackageItemViewModel row) =>
+        row.Source == PackageSource.NpmGlobal && string.Equals(row.Id, "npm", StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyFilter()
+    {
+        string filter = FilterText.Trim();
+
+        VisiblePackages.Clear();
+        foreach (var row in Packages)
+        {
+            if (!ShowIgnored && row.IsIgnored)
+            {
+                continue;
+            }
+
+            if (filter.Length > 0 &&
+                row.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 &&
+                row.Id.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+
+            VisiblePackages.Add(row);
+        }
+    }
+
+    private void SettleInstallingRows(PackageStatus status, string? message)
+    {
+        foreach (var row in Packages.Where(r => r.Status == PackageStatus.Installing))
+        {
+            row.Status = status;
+            row.ErrorMessage = message;
+        }
+    }
+
+    private void ApplyResult(PackageItemViewModel row, UpgradeResult result)
+    {
+        row.Status = result.Status;
+        row.ErrorMessage = result.ErrorMessage;
+    }
+
+    private void Fail(PackageItemViewModel row, string message)
+    {
+        row.Status = PackageStatus.Failed;
+        row.ErrorMessage = message;
+        _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Id, message, IsError: true));
+    }
+}

@@ -1,0 +1,170 @@
+namespace WinUpkeep.Tests.ViewModels;
+
+using WinUpkeep.Core.Interfaces;
+using WinUpkeep.Core.Models;
+using WinUpkeep.Presentation.ViewModels;
+using WinUpkeep.Tests.Fakes;
+using Xunit;
+
+public sealed class NpxCacheTabViewModelTests
+{
+    private readonly FakeNpxCacheService _cache = new();
+    private InMemorySettingsRepository _settings = new();
+    private readonly CollectingProgress<OperationLogEvent> _log = new();
+
+    private NpxCacheTabViewModel CreateVm() => new(_cache, _settings, _log);
+
+    [Fact]
+    public async Task Scan_PopulatesItemsSortedBySizeAndTotals()
+    {
+        _cache.ScanResults.Add(TestData.Npx("small", 1024, false, "cowsay@1.0.0"));
+        _cache.ScanResults.Add(TestData.Npx("large", 2048, false, "typescript@5.0.0"));
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, vm.Items.Count);
+        Assert.Equal("large", vm.Items[0].Hash);
+        Assert.Equal(3072, vm.TotalSizeBytes);
+        Assert.Equal("3.0 KB", vm.TotalSizeDisplay);
+    }
+
+    [Fact]
+    public async Task Scan_AppliesProtectedOverlayFromSettings()
+    {
+        _cache.ScanResults.Add(TestData.Npx("keepme", 512));
+        _cache.ScanResults.Add(TestData.Npx("pruneme", 512));
+        _settings = new InMemorySettingsRepository(new AppSettings(protectedNpxHashes: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "keepme" }));
+
+        var vm = CreateVm();
+        await vm.InitializeAsync();
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.True(vm.Items.Single(i => i.Hash == "keepme").IsProtected);
+        Assert.False(vm.Items.Single(i => i.Hash == "pruneme").IsProtected);
+    }
+
+    [Fact]
+    public async Task Prune_PassesProtectedHashesAndMarksLockedRows()
+    {
+        _cache.ScanResults.Add(TestData.Npx("locked", 1024, isEmptyOrInvalid: true));
+        _cache.PruneResult = new NpxPruneResult(DeletedCount: 1, LockedHashes: new[] { "locked" });
+        _settings = new InMemorySettingsRepository(new AppSettings(protectedNpxHashes: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "keepme" }));
+
+        var vm = CreateVm();
+        await vm.InitializeAsync();
+        await vm.PruneCommand.ExecuteAsync(null);
+
+        Assert.NotNull(_cache.LastProtectedHashes);
+        Assert.Contains("keepme", _cache.LastProtectedHashes);
+        Assert.True(vm.Items.Single(i => i.Hash == "locked").IsLockedByRunningProcess);
+        Assert.Equal(1, _cache.ScanCount);
+    }
+
+    [Fact]
+    public async Task DeleteItem_Deleted_RemovesRowAndRecalculatesTotal()
+    {
+        _cache.ScanResults.Add(TestData.Npx("gone", 1024));
+        _cache.ScanResults.Add(TestData.Npx("stays", 2048));
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single(i => i.Hash == "gone");
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Single(vm.Items);
+        Assert.Equal("stays", vm.Items[0].Hash);
+        Assert.Equal(2048, vm.TotalSizeBytes);
+        Assert.Contains("gone", _cache.DeletedHashes);
+    }
+
+    [Fact]
+    public async Task DeleteItem_LockedInUse_KeepsRowAndMarksActive()
+    {
+        _cache.ScanResults.Add(TestData.Npx("busy", 1024));
+        _cache.DeleteStatuses["busy"] = NpxDeleteStatus.LockedInUse;
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Single(vm.Items);
+        Assert.True(row.IsLockedByRunningProcess);
+        Assert.False(row.IsSelected);
+    }
+
+    [Fact]
+    public async Task DeleteItem_Failed_KeepsRowAndLogsError()
+    {
+        _cache.ScanResults.Add(TestData.Npx("bad", 1024));
+        _cache.DeleteStatuses["bad"] = NpxDeleteStatus.Failed;
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        await vm.DeleteItemCommand.ExecuteAsync(vm.Items.Single());
+
+        Assert.Single(vm.Items);
+        Assert.Contains(_log.Items, e => e.IsError);
+    }
+
+    [Fact]
+    public async Task ToggleProtected_PersistsHashAndFlipsRow()
+    {
+        _cache.ScanResults.Add(TestData.Npx("abc", 1024));
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+
+        await vm.ToggleProtectedCommand.ExecuteAsync(row);
+
+        Assert.True(row.IsProtected);
+        Assert.Contains("abc", _settings.Settings.ProtectedNpxHashes);
+        Assert.Equal(1, _settings.SaveCount);
+
+        await vm.ToggleProtectedCommand.ExecuteAsync(row);
+
+        Assert.False(row.IsProtected);
+        Assert.DoesNotContain("abc", _settings.Settings.ProtectedNpxHashes);
+        Assert.Equal(2, _settings.SaveCount);
+    }
+
+    [Fact]
+    public async Task DeleteItem_NotFound_RemovesRowAndLogsNotice()
+    {
+        _cache.ScanResults.Add(TestData.Npx("vanished", 1024));
+        _cache.DeleteStatuses["vanished"] = NpxDeleteStatus.NotFound;
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        await vm.DeleteItemCommand.ExecuteAsync(vm.Items.Single());
+
+        Assert.Empty(vm.Items);
+        Assert.Equal(0, vm.TotalSizeBytes);
+        Assert.Contains(_log.Items, e => e.Message.Contains("no longer exists"));
+    }
+
+    [Fact]
+    public void ToggleProtected_IsDisabledWhileBusy()
+    {
+        var vm = CreateVm();
+        Assert.True(vm.ToggleProtectedCommand.CanExecute(null));
+
+        vm.IsBusy = true;
+
+        Assert.False(vm.ToggleProtectedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void FormatSize_CoversByteKilobyteAndMegabyteRanges()
+    {
+        Assert.Equal("512 B", NpxCacheItemViewModel.FormatSize(512));
+        Assert.Equal("1.5 KB", NpxCacheItemViewModel.FormatSize(1536));
+        Assert.Equal("2.0 MB", NpxCacheItemViewModel.FormatSize(2 * 1024 * 1024));
+    }
+}
