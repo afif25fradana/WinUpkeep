@@ -17,15 +17,24 @@ public sealed class FakeUpdateDiscoveryService : IUpdateDiscoveryService
 
     public PackageSource Source { get; }
 
+    /// <summary>Optional hook to hold a discovery call open so re-entrancy can be exercised.</summary>
+    public Func<bool, Task>? BeforeReturn { get; set; }
+
     public int CallCount { get; private set; }
 
     public bool? LastIncludeUnknown { get; private set; }
 
-    public Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
+    public async Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
     {
         CallCount++;
         LastIncludeUnknown = includeUnknown;
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult(_handler(includeUnknown));
+
+        if (BeforeReturn is not null)
+        {
+            await BeforeReturn(includeUnknown);
+        }
+
+        return _handler(includeUnknown);
     }
 }

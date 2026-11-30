@@ -17,7 +17,7 @@ public static class Program
 
     private static int RunElevatedWorker(string[] args)
     {
-        Console.Error.WriteLine($"Elevated worker mode is unavailable in Milestone 1 scaffold (received {args.Length} argument(s)).");
+        Console.Error.WriteLine($"Elevated worker mode is not available in this build (received {args.Length} argument(s)).");
         return 1;
     }
 

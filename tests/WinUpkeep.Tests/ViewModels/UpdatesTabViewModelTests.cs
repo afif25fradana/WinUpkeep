@@ -367,6 +367,48 @@ public sealed class UpdatesTabViewModelTests
     }
 
     [Fact]
+    public async Task CheckUpdates_WhileBusy_IgnoresTheSecondRequest()
+    {
+        var gate = new TaskCompletionSource();
+        var discovery = WinGetDiscovery(TestData.WinGet("Git.Git"));
+        discovery.BeforeReturn = _ => gate.Task;
+
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery });
+
+        var first = vm.CheckUpdatesCommand.ExecuteAsync(null);
+        var second = vm.CheckUpdatesCommand.ExecuteAsync(null);
+        gate.SetResult();
+
+        await first;
+        await second;
+
+        Assert.Equal(1, discovery.CallCount);
+        Assert.Single(vm.Packages);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_AllRowsCancelled_SkipsTheInProcessNpmPhase()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.Cancelled, -1, "not available");
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { npmExec });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Empty(npmExec.Invocations);
+        Assert.Equal(PackageStatus.Cancelled, vm.Packages.Single(r => r.Id == "Git.Git").Status);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("npm packages were skipped"));
+    }
+
+    [Fact]
     public async Task RetryInteractive_PassesInteractiveFlag()
     {
         var exec = new FakePackageExecutionService(PackageSource.WinGet);

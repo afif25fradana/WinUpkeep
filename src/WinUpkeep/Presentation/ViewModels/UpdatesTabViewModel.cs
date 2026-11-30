@@ -82,6 +82,12 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanStartBatch))]
     private async Task CheckUpdatesAsync()
     {
+        if (IsBusy)
+        {
+            // InitializeAsync calls this directly, so guard re-entry from a user click during startup
+            return;
+        }
+
         IsBusy = true;
         DiscoveryWarning = null;
 
@@ -203,6 +209,16 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             // npm self-update last: a self-update would lock binaries the other installs need
             if (npmRows.Count > 0)
             {
+                if (winGetRows.Count > 0 && winGetRows.All(r => r.Status == PackageStatus.Cancelled))
+                {
+                    _log.Report(new OperationLogEvent(
+                        DateTime.UtcNow,
+                        string.Empty,
+                        "The elevated batch did not run, so the npm packages were skipped as well. Check Updates and retry.",
+                        IsError: true));
+                    return;
+                }
+
                 await RunInProcessAsync(npmRows, interactive: false, ct).ConfigureAwait(true);
             }
         }).ConfigureAwait(true);
