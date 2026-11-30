@@ -1,0 +1,156 @@
+namespace WinUpkeep.Core.Services;
+
+using System.ComponentModel;
+using System.IO;
+using System.Text.RegularExpressions;
+using WinUpkeep.Core.Interfaces;
+using WinUpkeep.Core.Models;
+
+public sealed class WinGetExecutionService : IPackageExecutionService
+{
+    private static readonly Regex PackageIdRegex = new(
+        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.\+]{0,127}$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex SourceNameRegex = new(
+        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,63}$",
+        RegexOptions.Compiled);
+
+    private readonly IProcessRunner _processRunner;
+
+    public PackageSource Source => PackageSource.WinGet;
+
+    public WinGetExecutionService(IProcessRunner processRunner)
+    {
+        _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+    }
+
+    public async Task<UpgradeResult> UpgradePackageAsync(
+        PackageItem package,
+        bool interactive = false,
+        IProgress<OperationLogEvent>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+
+        if (string.IsNullOrWhiteSpace(package.Id))
+        {
+            var msg = "Package ID cannot be empty.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id ?? string.Empty, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, -1, msg);
+        }
+
+        if (package.Id.EndsWith('…') || package.Id.EndsWith("..."))
+        {
+            var msg = $"Package ID '{package.Id}' is truncated with an ellipsis. Manual upgrade required.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.ManualUpgradeRequired, -1, msg);
+        }
+
+        if (!PackageIdRegex.IsMatch(package.Id))
+        {
+            var msg = $"Invalid package identifier '{package.Id}'.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, -1, msg);
+        }
+
+        if (!string.IsNullOrWhiteSpace(package.SourceName) && !SourceNameRegex.IsMatch(package.SourceName))
+        {
+            var msg = $"Invalid source name '{package.SourceName}'.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, -1, msg);
+        }
+
+        var arguments = new List<string>
+        {
+            "upgrade",
+            "--id",
+            package.Id,
+            "--exact"
+        };
+
+        if (interactive)
+        {
+            arguments.Add("--interactive");
+        }
+        else
+        {
+            arguments.Add("--silent");
+            arguments.Add("--disable-interactivity");
+            arguments.Add("--accept-source-agreements");
+            arguments.Add("--accept-package-agreements");
+        }
+
+        if (!string.IsNullOrWhiteSpace(package.SourceName))
+        {
+            arguments.Add("--source");
+            arguments.Add(package.SourceName);
+        }
+
+        var stdoutProgress = progress != null
+            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line)))
+            : null;
+
+        var stderrProgress = progress != null
+            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line, IsError: true)))
+            : null;
+
+        try
+        {
+            var result = await _processRunner.RunAsync(
+                "winget",
+                arguments,
+                standardOutput: stdoutProgress,
+                standardError: stderrProgress,
+                ct: ct).ConfigureAwait(false);
+
+            if (result.TimedOut)
+            {
+                var msg = $"Winget upgrade timed out for package '{package.Id}'.";
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+                return new UpgradeResult(PackageStatus.Failed, -1, msg);
+            }
+
+            if (result.ExitCode == 0)
+            {
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, $"Successfully upgraded package '{package.Id}'."));
+                return new UpgradeResult(PackageStatus.Success, 0);
+            }
+
+            const int WingetInteractiveRequiredCode = unchecked((int)0x8A150114); // -1978334956
+            if (result.ExitCode == WingetInteractiveRequiredCode)
+            {
+                var msg = "Winget requires manual or interactive upgrade (exit code 0x8A150114).";
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+                return new UpgradeResult(PackageStatus.ManualUpgradeRequired, result.ExitCode, msg);
+            }
+
+            var failMsg = $"Winget upgrade failed with exit code {result.ExitCode}.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, failMsg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, result.ExitCode, failMsg);
+        }
+        catch (OperationCanceledException)
+        {
+            var msg = "Operation cancelled by user.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Cancelled, -1, msg);
+        }
+        catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
+        {
+            var msg = "Executable 'winget' not found on system PATH.";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, -1, msg);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        {
+            var msg = $"Failed to launch 'winget': {ex.Message}";
+            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+            return new UpgradeResult(PackageStatus.Failed, -1, msg);
+        }
+    }
+
+    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
+    {
+        public void Report(T value) => action(value);
+    }
+}

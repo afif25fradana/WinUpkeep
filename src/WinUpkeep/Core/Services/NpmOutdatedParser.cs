@@ -14,6 +14,12 @@ public static class NpmOutdatedParser
         @"^(latest|[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.-]+)?)$",
         RegexOptions.Compiled);
 
+    public static bool IsValidPackageName(string packageName) =>
+        !string.IsNullOrWhiteSpace(packageName) && PackageNameRegex.IsMatch(packageName);
+
+    public static bool IsValidVersion(string version) =>
+        !string.IsNullOrWhiteSpace(version) && VersionRegex.IsMatch(version);
+
     public static IReadOnlyList<PackageItem> ParseOutdatedJson(string stdout, int exitCode = 0)
     {
         if (exitCode != 0 && exitCode != 1)

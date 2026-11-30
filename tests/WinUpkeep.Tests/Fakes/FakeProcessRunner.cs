@@ -1,5 +1,6 @@
 namespace WinUpkeep.Tests.Fakes;
 
+using System.IO;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 
@@ -41,6 +42,28 @@ public sealed class FakeProcessRunner : IProcessRunner
             timeout,
             ct));
 
-        return Task.FromResult(_handler(fileName, arguments));
+        var result = _handler(fileName, arguments);
+
+        if (standardOutput != null && !string.IsNullOrEmpty(result.StandardOutput))
+        {
+            using var reader = new StringReader(result.StandardOutput);
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                standardOutput.Report(line);
+            }
+        }
+
+        if (standardError != null && !string.IsNullOrEmpty(result.StandardError))
+        {
+            using var reader = new StringReader(result.StandardError);
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                standardError.Report(line);
+            }
+        }
+
+        return Task.FromResult(result);
     }
 }
