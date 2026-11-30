@@ -131,4 +131,153 @@ public sealed class JsonSettingsRepositoryTests : IDisposable
         var ex = await Assert.ThrowsAnyAsync<IOException>(() => repo.SaveSettingsAsync(new AppSettings(), cts.Token));
         Assert.NotNull(ex);
     }
+
+    [Fact]
+    public void AppSettings_DeepCopy_DeepCopiesCollectionsAndOverridesBooleans()
+    {
+        var original = new AppSettings(
+            version: 2,
+            ignoredPackages: ["WinGet:Git.Git"],
+            protectedNpxHashes: ["abc123"],
+            autoCheckOnLaunch: true,
+            includeUnknownWinGet: false);
+
+        var cloned = original.DeepCopy(includeUnknownWinGet: true, autoCheckOnLaunch: false);
+
+        Assert.Equal(2, cloned.Version);
+        Assert.True(cloned.IncludeUnknownWinGet);
+        Assert.False(cloned.AutoCheckOnLaunch);
+        Assert.Contains("winget:git.git", cloned.IgnoredPackages);
+        Assert.Contains("ABC123", cloned.ProtectedNpxHashes);
+
+        cloned.IgnoredPackages.Add("WinGet:Extra");
+        cloned.ProtectedNpxHashes.Add("extra");
+
+        Assert.DoesNotContain("WinGet:Extra", original.IgnoredPackages);
+        Assert.DoesNotContain("extra", original.ProtectedNpxHashes);
+    }
+
+    [Fact]
+    public void AppSettings_WithExpression_DeepCopiesCollectionsAndPreservesOrdinalIgnoreCase()
+    {
+        var original = new AppSettings(
+            version: 2,
+            ignoredPackages: ["WinGet:Git.Git"],
+            protectedNpxHashes: ["abc123"],
+            autoCheckOnLaunch: true,
+            includeUnknownWinGet: false);
+
+        var cloned = original with { IncludeUnknownWinGet = true };
+
+        Assert.True(cloned.IncludeUnknownWinGet);
+        Assert.False(original.IncludeUnknownWinGet);
+        Assert.NotSame(original.IgnoredPackages, cloned.IgnoredPackages);
+        Assert.NotSame(original.ProtectedNpxHashes, cloned.ProtectedNpxHashes);
+        Assert.Equal(StringComparer.OrdinalIgnoreCase, cloned.IgnoredPackages.Comparer);
+        Assert.Equal(StringComparer.OrdinalIgnoreCase, cloned.ProtectedNpxHashes.Comparer);
+        Assert.Contains("WINGET:GIT.GIT", cloned.IgnoredPackages);
+        Assert.Contains("ABC123", cloned.ProtectedNpxHashes);
+
+        cloned.IgnoredPackages.Add("WinGet:Extra");
+        cloned.ProtectedNpxHashes.Add("extra");
+
+        Assert.DoesNotContain("WinGet:Extra", original.IgnoredPackages);
+        Assert.DoesNotContain("extra", original.ProtectedNpxHashes);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_ConcurrentUpdates_PreserveAllDisjointMutations()
+    {
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+
+        var ignoreTasks = Enumerable.Range(1, 10).Select(i =>
+            repo.UpdateAsync(current =>
+            {
+                var next = new HashSet<string>(current.IgnoredPackages, StringComparer.OrdinalIgnoreCase)
+                {
+                    $"WinGet:Pkg.{i}"
+                };
+                return current with { IgnoredPackages = next };
+            }));
+
+        var protectTasks = Enumerable.Range(1, 10).Select(i =>
+            repo.UpdateAsync(current =>
+            {
+                var next = new HashSet<string>(current.ProtectedNpxHashes, StringComparer.OrdinalIgnoreCase)
+                {
+                    $"hash_{i}"
+                };
+                return current with { ProtectedNpxHashes = next };
+            }));
+
+        await Task.WhenAll(ignoreTasks.Concat(protectTasks));
+
+        var loaded = await repo.LoadSettingsAsync();
+        Assert.Equal(10, loaded.IgnoredPackages.Count);
+        Assert.Equal(10, loaded.ProtectedNpxHashes.Count);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_WhenFileIsCorrupt_FailsLoudAndDoesNotOverwriteWithDefaults()
+    {
+        const string corruptContent = "{ invalid-json: true, unterminated ";
+        await File.WriteAllTextAsync(_settingsFilePath, corruptContent);
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
+            repo.UpdateAsync(current => current with { IncludeUnknownWinGet = true }));
+
+        string fileAfter = await File.ReadAllTextAsync(_settingsFilePath);
+        Assert.Equal(corruptContent, fileAfter);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_ReturnedSettings_DoNotAliasPersistedState()
+    {
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+
+        var updated = await repo.UpdateAsync(current =>
+        {
+            var next = new HashSet<string>(current.IgnoredPackages, StringComparer.OrdinalIgnoreCase)
+            {
+                "WinGet:Git.Git"
+            };
+            return current with { IgnoredPackages = next };
+        });
+
+        updated.IgnoredPackages.Add("WinGet:Tampered");
+
+        var reloaded = await repo.LoadSettingsAsync();
+        Assert.Single(reloaded.IgnoredPackages);
+        Assert.Contains("WinGet:Git.Git", reloaded.IgnoredPackages);
+        Assert.DoesNotContain("WinGet:Tampered", reloaded.IgnoredPackages);
+    }
+
+    [Fact]
+    public async Task LoadSettingsAsync_ConcurrentWithUpdateAsync_NeverReturnsDefaultFallback()
+    {
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+        await repo.SaveSettingsAsync(new AppSettings(autoCheckOnLaunch: false, ignoredPackages: ["WinGet:Seed"]));
+
+        var updates = Enumerable.Range(1, 8).Select(i =>
+            repo.UpdateAsync(current =>
+            {
+                var next = new HashSet<string>(current.IgnoredPackages, StringComparer.OrdinalIgnoreCase)
+                {
+                    $"WinGet:Item.{i}"
+                };
+                return current with { IgnoredPackages = next };
+            }));
+
+        var loads = Enumerable.Range(1, 8).Select(_ => repo.LoadSettingsAsync());
+
+        await Task.WhenAll(updates);
+        var loadedResults = await Task.WhenAll(loads);
+
+        foreach (var result in loadedResults)
+        {
+            Assert.False(result.AutoCheckOnLaunch);
+            Assert.Contains("WinGet:Seed", result.IgnoredPackages);
+        }
+    }
 }

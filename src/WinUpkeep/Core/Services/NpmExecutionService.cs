@@ -5,21 +5,29 @@ using System.IO;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 
-public delegate (string? NodePath, string? NpmCliPath) NodeCliResolver();
-
 public sealed class NpmExecutionService : IPackageExecutionService
 {
+    private static readonly TimeSpan DefaultExecutionTimeout = TimeSpan.FromMinutes(10);
+
     private readonly IProcessRunner _processRunner;
     private readonly NodeCliResolver? _nodeResolver;
+    private readonly TimeSpan _executionTimeout;
 
     public PackageSource Source => PackageSource.NpmGlobal;
 
     public NpmExecutionService(
         IProcessRunner processRunner,
-        NodeCliResolver? nodeResolver = null)
+        NodeCliResolver? nodeResolver = null,
+        TimeSpan? executionTimeout = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
         _nodeResolver = nodeResolver;
+        if (executionTimeout is { } t && t <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(executionTimeout), "Timeout must be positive.");
+        }
+
+        _executionTimeout = executionTimeout ?? DefaultExecutionTimeout;
     }
 
     public static IReadOnlyList<PackageItem> OrderBatchWithSelfUpdateLast(IEnumerable<PackageItem> packages)
@@ -64,31 +72,11 @@ public sealed class NpmExecutionService : IPackageExecutionService
         }
 
         string targetSpec = $"{package.Id}@{targetVersion}";
+        var env = NodeCliResolution.CreateNpmEnvironment();
 
-        var env = new Dictionary<string, string>
-        {
-            ["NPM_CONFIG_UPDATE_NOTIFIER"] = "false"
-        };
-
-        (string? nodePath, string? npmCliPath) = _nodeResolver != null
-            ? _nodeResolver()
-            : DefaultNodeCliResolver();
-
-        string fileName;
-        List<string> arguments;
-
-        if (!string.IsNullOrEmpty(nodePath) && !string.IsNullOrEmpty(npmCliPath))
-        {
-            fileName = nodePath;
-            arguments = new List<string> { npmCliPath, "install", "-g", targetSpec };
-        }
-        else
-        {
-            // Security barrier: the package-name and version regexes above admit no cmd.exe
-            // metacharacter, which is what keeps this single argv element safe (CVE-2024-24576).
-            fileName = "cmd.exe";
-            arguments = new List<string> { "/d", "/s", "/c", $"npm install -g {targetSpec}" };
-        }
+        // Package-name and version regexes above admit no cmd.exe metacharacter,
+        // keeping the cmd.exe /d /s /c fallback argument safe (CVE-2024-24576).
+        var invocations = NodeCliResolution.GetInvocations(_nodeResolver, new[] { "install", "-g", targetSpec });
 
         var stdoutProgress = progress != null
             ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line)))
@@ -98,94 +86,61 @@ public sealed class NpmExecutionService : IPackageExecutionService
             ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line, IsError: true)))
             : null;
 
-        try
-        {
-            var result = await _processRunner.RunAsync(
-                fileName,
-                arguments,
-                environmentVariables: env,
-                standardOutput: stdoutProgress,
-                standardError: stderrProgress,
-                ct: ct).ConfigureAwait(false);
+        string lastFileName = "cmd.exe";
 
-            if (result.TimedOut)
+        foreach (var (fileName, arguments) in invocations)
+        {
+            lastFileName = fileName;
+
+            try
             {
-                var msg = $"npm upgrade timed out for package '{package.Id}'.";
+                var result = await _processRunner.RunAsync(
+                    fileName,
+                    arguments,
+                    environmentVariables: env,
+                    standardOutput: stdoutProgress,
+                    standardError: stderrProgress,
+                    timeout: _executionTimeout,
+                    ct: ct).ConfigureAwait(false);
+
+                if (result.TimedOut)
+                {
+                    var msg = $"npm upgrade timed out for package '{package.Id}'.";
+                    progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+                    return new UpgradeResult(PackageStatus.Failed, -1, msg);
+                }
+
+                if (result.ExitCode == 0)
+                {
+                    progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, $"Successfully upgraded package '{package.Id}'."));
+                    return new UpgradeResult(PackageStatus.Success, 0);
+                }
+
+                var failMsg = $"npm install failed with exit code {result.ExitCode}.";
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, failMsg, IsError: true));
+                return new UpgradeResult(PackageStatus.Failed, result.ExitCode, failMsg);
+            }
+            catch (OperationCanceledException)
+            {
+                var msg = "Operation cancelled by user.";
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
+                return new UpgradeResult(PackageStatus.Cancelled, -1, msg);
+            }
+            catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
+            {
+                // Try the next invocation candidate (e.g., cmd.exe shim fallback)
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+            {
+                var msg = $"Failed to launch '{fileName}': {ex.Message}";
                 progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
                 return new UpgradeResult(PackageStatus.Failed, -1, msg);
             }
-
-            if (result.ExitCode == 0)
-            {
-                progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, $"Successfully upgraded package '{package.Id}'."));
-                return new UpgradeResult(PackageStatus.Success, 0);
-            }
-
-            var failMsg = $"npm install failed with exit code {result.ExitCode}.";
-            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, failMsg, IsError: true));
-            return new UpgradeResult(PackageStatus.Failed, result.ExitCode, failMsg);
-        }
-        catch (OperationCanceledException)
-        {
-            var msg = "Operation cancelled by user.";
-            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
-            return new UpgradeResult(PackageStatus.Cancelled, -1, msg);
-        }
-        catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
-        {
-            var msg = $"Executable '{fileName}' not found on system PATH.";
-            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
-            return new UpgradeResult(PackageStatus.Failed, -1, msg);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or UnauthorizedAccessException)
-        {
-            var msg = $"Failed to launch '{fileName}': {ex.Message}";
-            progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
-            return new UpgradeResult(PackageStatus.Failed, -1, msg);
-        }
-    }
-
-    private static (string? NodePath, string? NpmCliPath) DefaultNodeCliResolver()
-    {
-        string? nodeExe = FindExecutableOnPath("node.exe");
-        if (!string.IsNullOrEmpty(nodeExe))
-        {
-            string? nodeDir = Path.GetDirectoryName(nodeExe);
-            if (!string.IsNullOrEmpty(nodeDir))
-            {
-                string npmCli = Path.Combine(nodeDir, "node_modules", "npm", "bin", "npm-cli.js");
-                if (File.Exists(npmCli))
-                {
-                    return (nodeExe, npmCli);
-                }
-            }
         }
 
-        return (null, null);
-    }
-
-    private static string? FindExecutableOnPath(string fileName)
-    {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrEmpty(pathEnv)) return null;
-
-        var entries = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var dir in entries)
-        {
-            try
-            {
-                var candidate = Path.Combine(dir, fileName);
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-
-        return null;
+        var notFoundMsg = $"Executable '{lastFileName}' not found on system PATH.";
+        progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, notFoundMsg, IsError: true));
+        return new UpgradeResult(PackageStatus.Failed, -1, notFoundMsg);
     }
 
     private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>

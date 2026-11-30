@@ -1,6 +1,7 @@
 namespace WinUpkeep.Tests.Services;
 
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
 using WinUpkeep.Tests.Fakes;
@@ -18,29 +19,28 @@ public sealed class NpmDiscoveryServiceTests
         """;
 
     [Fact]
-    public async Task DiscoverUpdatesAsync_ExecutesNpmOutdatedWithGlobalAndJsonFlags()
+    public async Task DiscoverUpdatesAsync_DirectNodeResolved_InvokesNodeExeWithNpmCliJs()
     {
         var fakeRunner = new FakeProcessRunner((file, args) =>
             new ProcessResult(1, SampleOutdatedJson, string.Empty));
 
-        var service = new NpmDiscoveryService(fakeRunner);
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
         var result = await service.DiscoverUpdatesAsync();
 
-        Assert.Single(fakeRunner.Invocations);
-        var invocation = fakeRunner.Invocations[0];
-        Assert.True(invocation.FileName.Contains("npm", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains("outdated", invocation.Arguments);
-        Assert.Contains("-g", invocation.Arguments);
-        Assert.Contains("--depth=0", invocation.Arguments);
-        Assert.Contains("--json", invocation.Arguments);
-        Assert.Contains("--loglevel=error", invocation.Arguments);
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal("C:\\nodejs\\node.exe", invocation.FileName);
+        Assert.Equal(
+            new[] { "C:\\nodejs\\npm-cli.js", "outdated", "-g", "--depth=0", "--json", "--loglevel=error" },
+            invocation.Arguments);
         Assert.NotNull(invocation.EnvironmentVariables);
         Assert.Equal("false", invocation.EnvironmentVariables["NPM_CONFIG_UPDATE_NOTIFIER"]);
         Assert.Equal(TimeSpan.FromSeconds(45), invocation.Timeout);
 
-        Assert.Single(result);
-        Assert.Equal("npm", result[0].Id);
-        Assert.Equal(PackageSource.NpmGlobal, result[0].Source);
+        var pkg = Assert.Single(result);
+        Assert.Equal("npm", pkg.Id);
+        Assert.Equal(PackageSource.NpmGlobal, pkg.Source);
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class NpmDiscoveryServiceTests
         var fakeRunner = new FakeProcessRunner((file, args) =>
             throw new Win32Exception(2, "The system cannot find the file specified."));
 
-        var service = new NpmDiscoveryService(fakeRunner);
+        var service = new NpmDiscoveryService(fakeRunner, nodeResolver: () => (null, null));
         var result = await service.DiscoverUpdatesAsync();
 
         Assert.NotNull(result);
@@ -57,32 +57,62 @@ public sealed class NpmDiscoveryServiceTests
     }
 
     [Fact]
-    public async Task DiscoverUpdatesAsync_WindowsShimResolution_TriesAlternativeBinaryWhenFirstFails()
+    public async Task DiscoverUpdatesAsync_WhenNodeResolverReturnsNull_FallsBackToCmdExeOnWindows()
     {
-        var attemptedFiles = new List<string>();
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(1, SampleOutdatedJson, string.Empty));
+
+        var service = new NpmDiscoveryService(fakeRunner, nodeResolver: () => (null, null));
+        var result = await service.DiscoverUpdatesAsync();
+
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal("cmd.exe", invocation.FileName);
+        Assert.Equal(
+            new[] { "/d", "/s", "/c", "npm outdated -g --depth=0 --json --loglevel=error" },
+            invocation.Arguments);
+        Assert.NotNull(invocation.EnvironmentVariables);
+        Assert.Equal("false", invocation.EnvironmentVariables["NPM_CONFIG_UPDATE_NOTIFIER"]);
+        Assert.Equal(TimeSpan.FromSeconds(45), invocation.Timeout);
+
+        var pkg = Assert.Single(result);
+        Assert.Equal("npm", pkg.Id);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenNodeExeThrowsWin32Exception_FallsBackToCmdExeOnWindows()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
 
         var fakeRunner = new FakeProcessRunner((file, args) =>
         {
-            attemptedFiles.Add(file);
-            if (file.Equals("npm", StringComparison.OrdinalIgnoreCase))
+            if (file.Equals("C:\\missing\\node.exe", StringComparison.OrdinalIgnoreCase))
             {
                 throw new Win32Exception(2, "The system cannot find the file specified.");
             }
 
-            if (file.Equals("npm.cmd", StringComparison.OrdinalIgnoreCase))
-            {
-                return new ProcessResult(1, SampleOutdatedJson, string.Empty);
-            }
-
-            throw new Win32Exception(2, "Not found");
+            return new ProcessResult(1, SampleOutdatedJson, string.Empty);
         });
 
-        var service = new NpmDiscoveryService(fakeRunner);
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\missing\\node.exe", "C:\\missing\\npm-cli.js"));
         var result = await service.DiscoverUpdatesAsync();
 
-        Assert.NotEmpty(attemptedFiles);
+        Assert.Equal(2, fakeRunner.Invocations.Count);
+        Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
+        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(
+            new[] { "/d", "/s", "/c", "npm outdated -g --depth=0 --json --loglevel=error" },
+            fakeRunner.Invocations[1].Arguments);
         Assert.Single(result);
-        Assert.Equal("npm", result[0].Id);
     }
 
     [Fact]

@@ -17,6 +17,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     private AppSettings _settings = new();
     private CancellationTokenSource? _batchCts;
     private bool _isInitializing;
+    private bool _suppressIncludeUnknownChanged;
 
     public UpdatesTabViewModel(
         IReadOnlyList<IUpdateDiscoveryService> discoveryServices,
@@ -75,12 +76,12 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
         if (_settings.AutoCheckOnLaunch)
         {
-            await CheckUpdatesAsync().ConfigureAwait(true);
+            await CheckUpdatesAsync(ct).ConfigureAwait(true);
         }
     }
 
     [RelayCommand(CanExecute = nameof(CanStartBatch))]
-    private async Task CheckUpdatesAsync()
+    private async Task CheckUpdatesAsync(CancellationToken ct = default)
     {
         if (IsBusy)
         {
@@ -103,7 +104,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             {
                 try
                 {
-                    var items = await service.DiscoverUpdatesAsync(IncludeUnknown).ConfigureAwait(true);
+                    var items = await service.DiscoverUpdatesAsync(IncludeUnknown, ct).ConfigureAwait(true);
                     discovered.AddRange(items);
                 }
                 catch (OperationCanceledException)
@@ -122,7 +123,6 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             }
 
             Packages.Clear();
-            var stillSelected = previousSelection;
             foreach (var item in discovered
                 .OrderBy(p => p.Source)
                 .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
@@ -287,7 +287,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
     partial void OnIncludeUnknownChanged(bool value)
     {
-        if (_isInitializing)
+        if (_isInitializing || _suppressIncludeUnknownChanged)
         {
             return;
         }
@@ -299,10 +299,10 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     {
         try
         {
-            _settings = SettingsSnapshot.Copy(
-                await _settingsRepository.LoadSettingsAsync().ConfigureAwait(true),
-                includeUnknownWinGet: includeUnknown);
-            await _settingsRepository.SaveSettingsAsync(_settings).ConfigureAwait(true);
+            var updated = await _settingsRepository.UpdateAsync(
+                current => current with { IncludeUnknownWinGet = includeUnknown }).ConfigureAwait(true);
+
+            _settings = updated;
 
             if (IsBusy)
             {
@@ -315,13 +315,32 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
             await CheckUpdatesAsync().ConfigureAwait(true);
         }
+        catch (OperationCanceledException)
+        {
+            RevertIncludeUnknown();
+            throw;
+        }
         catch (Exception ex)
         {
+            RevertIncludeUnknown();
             _log.Report(new OperationLogEvent(
                 DateTime.UtcNow,
                 string.Empty,
                 $"Could not apply the Include Unknown setting: {ex.Message}",
                 IsError: true));
+        }
+    }
+
+    private void RevertIncludeUnknown()
+    {
+        _suppressIncludeUnknownChanged = true;
+        try
+        {
+            IncludeUnknown = _settings.IncludeUnknownWinGet;
+        }
+        finally
+        {
+            _suppressIncludeUnknownChanged = false;
         }
     }
 
@@ -332,21 +351,39 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             return;
         }
 
-        row.IsIgnored = ignored;
-
-        // Reload before writing: the npx tab writes the same file and would otherwise be clobbered
-        _settings = SettingsSnapshot.Copy(await _settingsRepository.LoadSettingsAsync().ConfigureAwait(true));
-        if (ignored)
+        try
         {
-            _settings.IgnoredPackages.Add(row.CompositeKey);
-        }
-        else
-        {
-            _settings.IgnoredPackages.Remove(row.CompositeKey);
-        }
+            var updated = await _settingsRepository.UpdateAsync(current =>
+            {
+                var nextIgnored = new HashSet<string>(current.IgnoredPackages, StringComparer.OrdinalIgnoreCase);
+                if (ignored)
+                {
+                    nextIgnored.Add(row.CompositeKey);
+                }
+                else
+                {
+                    nextIgnored.Remove(row.CompositeKey);
+                }
 
-        await _settingsRepository.SaveSettingsAsync(_settings).ConfigureAwait(true);
-        ApplyFilter();
+                return current with { IgnoredPackages = nextIgnored };
+            }).ConfigureAwait(true);
+
+            _settings = updated;
+            row.IsIgnored = ignored;
+            ApplyFilter();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                row.Id,
+                $"Could not update ignored status: {ex.Message}",
+                IsError: true));
+        }
     }
 
     private async Task RunBatchAsync(Func<CancellationToken, Task> body)

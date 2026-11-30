@@ -28,4 +28,20 @@ public sealed record AppSettings
         AutoCheckOnLaunch = autoCheckOnLaunch;
         IncludeUnknownWinGet = includeUnknownWinGet;
     }
+
+    private AppSettings(AppSettings original)
+    {
+        Version = original.Version;
+        IgnoredPackages = new HashSet<string>(original.IgnoredPackages, StringComparer.OrdinalIgnoreCase);
+        ProtectedNpxHashes = new HashSet<string>(original.ProtectedNpxHashes, StringComparer.OrdinalIgnoreCase);
+        AutoCheckOnLaunch = original.AutoCheckOnLaunch;
+        IncludeUnknownWinGet = original.IncludeUnknownWinGet;
+    }
+
+    public AppSettings DeepCopy(bool? includeUnknownWinGet = null, bool? autoCheckOnLaunch = null) => new(
+        Version,
+        IgnoredPackages,
+        ProtectedNpxHashes,
+        autoCheckOnLaunch ?? AutoCheckOnLaunch,
+        includeUnknownWinGet ?? IncludeUnknownWinGet);
 }

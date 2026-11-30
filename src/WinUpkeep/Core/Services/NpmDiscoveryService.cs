@@ -2,49 +2,48 @@ namespace WinUpkeep.Core.Services;
 
 using System.ComponentModel;
 using System.IO;
-using System.Runtime.InteropServices;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 
 public sealed class NpmDiscoveryService : IUpdateDiscoveryService
 {
+    private static readonly string[] OutdatedArgs = ["outdated", "-g", "--depth=0", "--json", "--loglevel=error"];
+
     private readonly IProcessRunner _processRunner;
+    private readonly NodeCliResolver? _nodeResolver;
 
     public PackageSource Source => PackageSource.NpmGlobal;
 
-    public NpmDiscoveryService(IProcessRunner processRunner)
+    public NpmDiscoveryService(
+        IProcessRunner processRunner,
+        NodeCliResolver? nodeResolver = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+        _nodeResolver = nodeResolver;
     }
 
     public async Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
-        var args = new[] { "outdated", "-g", "--depth=0", "--json", "--loglevel=error" };
-        var env = new Dictionary<string, string> { ["NPM_CONFIG_UPDATE_NOTIFIER"] = "false" };
-
-        var binaries = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? new[] { "npm", "npm.cmd" }
-            : new[] { "npm" };
-
+        var env = NodeCliResolution.CreateNpmEnvironment();
         ProcessResult? result = null;
 
-        foreach (var binary in binaries)
+        foreach (var (fileName, arguments) in NodeCliResolution.GetInvocations(_nodeResolver, OutdatedArgs))
         {
             try
             {
                 result = await _processRunner.RunAsync(
-                    fileName: binary,
-                    arguments: args,
+                    fileName: fileName,
+                    arguments: arguments,
                     environmentVariables: env,
                     timeout: TimeSpan.FromSeconds(45),
-                    ct: ct);
+                    ct: ct).ConfigureAwait(false);
                 break;
             }
             catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
             {
-                // Binary not found at this name; try next fallback candidate
+                // Binary not found; try next fallback candidate
             }
         }
 

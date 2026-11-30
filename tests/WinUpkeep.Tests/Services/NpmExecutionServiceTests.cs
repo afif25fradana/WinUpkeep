@@ -39,6 +39,7 @@ public sealed class NpmExecutionServiceTests
         var invocation = Assert.Single(fakeRunner.Invocations);
         Assert.Equal("C:\\nodejs\\node.exe", invocation.FileName);
         Assert.Equal(new[] { "C:\\nodejs\\npm-cli.js", "install", "-g", "typescript@5.3.3" }, invocation.Arguments);
+        Assert.Equal(TimeSpan.FromMinutes(10), invocation.Timeout);
         Assert.NotNull(invocation.EnvironmentVariables);
         Assert.Equal("false", invocation.EnvironmentVariables["NPM_CONFIG_UPDATE_NOTIFIER"]);
     }
@@ -219,5 +220,59 @@ public sealed class NpmExecutionServiceTests
         Assert.Equal("typescript", ordered[0].Id);
         Assert.Equal("eslint", ordered[1].Id);
         Assert.Equal("npm", ordered[2].Id);
+    }
+
+    [Fact]
+    public async Task UpgradePackageAsync_WhenNodeExeThrowsWin32Exception_FallsBackToCmdExeOnWindows()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (file == "C:\\missing\\node.exe")
+            {
+                throw new Win32Exception(2, "node not found");
+            }
+
+            return new ProcessResult(0, "", "");
+        });
+
+        var service = new NpmExecutionService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\missing\\node.exe", "C:\\missing\\npm-cli.js"));
+
+        var result = await service.UpgradePackageAsync(CreatePackage());
+
+        Assert.Equal(PackageStatus.Success, result.Status);
+        Assert.Equal(2, fakeRunner.Invocations.Count);
+        Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
+        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(new[] { "/d", "/s", "/c", "npm install -g typescript@5.3.3" }, fakeRunner.Invocations[1].Arguments);
+    }
+
+    [Fact]
+    public async Task UpgradePackageAsync_CustomExecutionTimeout_PassesConfiguredTimeout()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) => new ProcessResult(0, "", ""));
+        var customTimeout = TimeSpan.FromMinutes(3);
+        var service = new NpmExecutionService(
+            fakeRunner,
+            nodeResolver: () => (null, null),
+            executionTimeout: customTimeout);
+
+        var result = await service.UpgradePackageAsync(CreatePackage());
+
+        Assert.Equal(PackageStatus.Success, result.Status);
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal(customTimeout, invocation.Timeout);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Constructor_NonPositiveExecutionTimeout_ThrowsArgumentOutOfRangeException(int seconds)
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) => new ProcessResult(0, "", ""));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new NpmExecutionService(fakeRunner, executionTimeout: TimeSpan.FromSeconds(seconds)));
     }
 }

@@ -26,27 +26,69 @@ public sealed class JsonSettingsRepository : ISettingsRepository
 
     public async Task<AppSettings> LoadSettingsAsync(CancellationToken ct = default)
     {
-        if (!File.Exists(_settingsFilePath))
-        {
-            return new AppSettings();
-        }
-
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await using var stream = new FileStream(_settingsFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-            var settings = await JsonSerializer.DeserializeAsync<AppSettings>(stream, JsonOptions, ct);
-            return settings ?? new AppSettings();
+            return await LoadCoreAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {
             return new AppSettings();
         }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     public async Task SaveSettingsAsync(AppSettings settings, CancellationToken ct = default)
     {
-        await _writeLock.WaitAsync(ct);
+        ArgumentNullException.ThrowIfNull(settings);
 
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await SaveCoreAsync(settings.DeepCopy(), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<AppSettings> UpdateAsync(Func<AppSettings, AppSettings> mutator, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mutator);
+
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var current = await LoadCoreAsync(ct).ConfigureAwait(false);
+            var updated = mutator(current.DeepCopy()) ?? throw new InvalidOperationException("Settings mutator returned null.");
+            var toSave = updated.DeepCopy();
+            await SaveCoreAsync(toSave, ct).ConfigureAwait(false);
+            return toSave.DeepCopy();
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task<AppSettings> LoadCoreAsync(CancellationToken ct)
+    {
+        if (!File.Exists(_settingsFilePath))
+        {
+            return new AppSettings();
+        }
+
+        await using var stream = new FileStream(_settingsFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+        var settings = await JsonSerializer.DeserializeAsync<AppSettings>(stream, JsonOptions, ct).ConfigureAwait(false);
+        return (settings ?? new AppSettings()).DeepCopy();
+    }
+
+    private async Task SaveCoreAsync(AppSettings settings, CancellationToken ct)
+    {
         string? tempPath = null;
 
         try
@@ -61,10 +103,22 @@ public sealed class JsonSettingsRepository : ISettingsRepository
 
             await using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
             {
-                await JsonSerializer.SerializeAsync(stream, settings, JsonOptions, ct);
+                await JsonSerializer.SerializeAsync(stream, settings, JsonOptions, ct).ConfigureAwait(false);
             }
 
-            File.Move(tempPath, _settingsFilePath, overwrite: true);
+            const int maxMoveAttempts = 4;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, _settingsFilePath, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < maxMoveAttempts)
+                {
+                    await Task.Delay(25 * attempt, ct).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
@@ -78,8 +132,6 @@ public sealed class JsonSettingsRepository : ISettingsRepository
                 {
                 }
             }
-
-            _writeLock.Release();
         }
     }
 }

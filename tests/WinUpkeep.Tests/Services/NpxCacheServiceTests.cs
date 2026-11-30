@@ -342,7 +342,7 @@ public sealed class NpxCacheServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task GetResolvedRootAsync_NpmSucceeds_ResolvesNpmCacheNpxDirectory()
+    public async Task GetResolvedRootAsync_DirectNodeResolved_ResolvesNpmCacheNpxDirectory()
     {
         var cachePath = Path.Combine(_tempCacheRoot, "npmCache");
         Directory.CreateDirectory(cachePath);
@@ -350,16 +350,19 @@ public sealed class NpxCacheServiceTests : IDisposable
         var fakeRunner = new FakeProcessRunner((file, args) =>
             new ProcessResult(0, cachePath, ""));
 
-        var service = new NpxCacheService(processRunner: fakeRunner);
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
         var resolved = await service.GetResolvedRootAsync();
 
         Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
         var invocation = Assert.Single(fakeRunner.Invocations);
-        Assert.Equal("npm", invocation.FileName);
+        Assert.Equal("C:\\nodejs\\node.exe", invocation.FileName);
+        Assert.Equal(new[] { "C:\\nodejs\\npm-cli.js", "config", "get", "cache" }, invocation.Arguments);
     }
 
     [Fact]
-    public async Task GetResolvedRootAsync_WindowsNpmFailsWithWin32Exception_FallsBackToNpmCmd()
+    public async Task GetResolvedRootAsync_WhenNodeResolverReturnsNull_FallsBackToCmdExeOnWindows()
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
@@ -370,21 +373,47 @@ public sealed class NpxCacheServiceTests : IDisposable
         Directory.CreateDirectory(cachePath);
 
         var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(0, cachePath, ""));
+
+        var service = new NpxCacheService(processRunner: fakeRunner, nodeResolver: () => (null, null));
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal("cmd.exe", invocation.FileName);
+        Assert.Equal(new[] { "/d", "/s", "/c", "npm config get cache" }, invocation.Arguments);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_WhenNodeExeThrowsWin32Exception_FallsBackToCmdExeOnWindows()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            if (file == "npm")
+            return;
+        }
+
+        var cachePath = Path.Combine(_tempCacheRoot, "npmCmdFallbackCache");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (file == "C:\\missing\\node.exe")
             {
-                throw new Win32Exception("npm not found");
+                throw new Win32Exception("node not found");
             }
             return new ProcessResult(0, cachePath, "");
         });
 
-        var service = new NpxCacheService(processRunner: fakeRunner);
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\missing\\node.exe", "C:\\missing\\npm-cli.js"));
         var resolved = await service.GetResolvedRootAsync();
 
         Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
         Assert.Equal(2, fakeRunner.Invocations.Count);
-        Assert.Equal("npm", fakeRunner.Invocations[0].FileName);
-        Assert.Equal("npm.cmd", fakeRunner.Invocations[1].FileName);
+        Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
+        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(new[] { "/d", "/s", "/c", "npm config get cache" }, fakeRunner.Invocations[1].Arguments);
     }
 
     [Fact]
@@ -415,5 +444,89 @@ public sealed class NpxCacheServiceTests : IDisposable
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetResolvedRootAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_SetsNpmUpdateNotifierFalse()
+    {
+        var cachePath = Path.Combine(_tempCacheRoot, "npmEnvCache");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(0, cachePath, ""));
+
+        var service = new NpxCacheService(processRunner: fakeRunner);
+        await service.GetResolvedRootAsync();
+
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.NotNull(invocation.EnvironmentVariables);
+        Assert.Equal("false", invocation.EnvironmentVariables["NPM_CONFIG_UPDATE_NOTIFIER"]);
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_NestedReadOnlyDirectoryJunction_DeletesEntryAndPreservesExternalTarget()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
+
+        string externalTarget = Path.Combine(Path.GetTempPath(), "WinUpkeep_JuncTarget_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(externalTarget);
+        string sentinelFile = Path.Combine(externalTarget, "sentinel.txt");
+        await File.WriteAllTextAsync(sentinelFile, "keep-me");
+
+        string hashDir = Path.Combine(_tempCacheRoot, "nestedJunctionHash");
+        string nestedParent = Path.Combine(hashDir, "node_modules", ".bin");
+        Directory.CreateDirectory(nestedParent);
+        string junctionPath = Path.Combine(nestedParent, "linkedPkg");
+
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = $"/d /c mklink /J \"{junctionPath}\" \"{externalTarget}\"",
+            CreateNoWindow = true,
+            UseShellExecute = false
+        });
+        process?.WaitForExit();
+
+        var junctionInfo = new DirectoryInfo(junctionPath);
+        if (!junctionInfo.Exists || !junctionInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            Assert.Fail($"Could not create an NTFS directory junction at '{junctionPath}'.");
+        }
+
+        File.SetAttributes(junctionPath, junctionInfo.Attributes | FileAttributes.ReadOnly | FileAttributes.Hidden);
+
+        try
+        {
+            var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+            var status = await service.DeleteItemAsync("nestedJunctionHash");
+
+            Assert.Equal(NpxDeleteStatus.Deleted, status);
+            Assert.False(Directory.Exists(hashDir));
+            Assert.True(File.Exists(sentinelFile), "Files inside the external junction target must remain untouched.");
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(junctionPath))
+                {
+                    File.SetAttributes(junctionPath, File.GetAttributes(junctionPath) & ~FileAttributes.ReadOnly);
+                    Directory.Delete(junctionPath, recursive: false);
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (Directory.Exists(externalTarget))
+                {
+                    Directory.Delete(externalTarget, recursive: true);
+                }
+            }
+            catch { }
+        }
     }
 }

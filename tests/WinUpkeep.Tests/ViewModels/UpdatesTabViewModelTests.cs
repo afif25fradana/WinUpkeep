@@ -1,5 +1,6 @@
 namespace WinUpkeep.Tests.ViewModels;
 
+using System.IO;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Presentation.ViewModels;
@@ -598,5 +599,99 @@ public sealed class UpdatesTabViewModelTests
         Assert.True(busyDuringDiscovery);
         Assert.False(vm.IsBusy);
         Assert.True(vm.CheckUpdatesCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task Ignore_WhenSettingsUpdateFails_DoesNotMutateRowAndLogsError()
+    {
+        var settings = new InMemorySettingsRepository();
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[] { WinGetDiscovery(TestData.WinGet("Git.Git")) },
+            settings: settings);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        var row = Assert.Single(vm.Packages);
+
+        settings.NextUpdateException = new IOException("settings locked");
+        await vm.IgnoreCommand.ExecuteAsync(row);
+
+        Assert.False(row.IsIgnored);
+        Assert.Single(vm.VisiblePackages);
+        Assert.DoesNotContain("WinGet:Git.Git", settings.Settings.IgnoredPackages);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("settings locked"));
+    }
+
+    [Fact]
+    public async Task IncludeUnknown_WhenSettingsUpdateFails_RevertsToggleWithoutReEnteringAndLogsError()
+    {
+        var discovery = WinGetDiscovery(TestData.WinGet("Git.Git"));
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            includeUnknownWinGet: false));
+
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery }, settings: settings);
+        await vm.InitializeAsync();
+
+        settings.NextUpdateException = new IOException("disk full");
+        vm.IncludeUnknown = true;
+
+        Assert.NotNull(vm.PendingRefresh);
+        await vm.PendingRefresh!;
+
+        Assert.False(vm.IncludeUnknown);
+        Assert.False(settings.Settings.IncludeUnknownWinGet);
+        Assert.Equal(0, discovery.CallCount);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("disk full"));
+    }
+
+    [Fact]
+    public async Task Initialize_ForwardsCancellationTokenToDiscovery()
+    {
+        var spy = new TokenCapturingDiscoveryService(PackageSource.WinGet);
+        var settings = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { spy }, settings: settings);
+
+        using var cts = new CancellationTokenSource();
+        await vm.InitializeAsync(cts.Token);
+
+        Assert.Equal(1, spy.CallCount);
+        Assert.Equal(cts.Token, spy.LastToken);
+        Assert.True(spy.LastToken.CanBeCanceled);
+    }
+
+    [Fact]
+    public async Task Initialize_WhenCancelledDuringDiscovery_LogsCancellationAndClearsIsBusy()
+    {
+        using var cts = new CancellationTokenSource();
+        var spy = new TokenCapturingDiscoveryService(PackageSource.WinGet, ct =>
+        {
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+        });
+        var settings = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { spy }, settings: settings);
+
+        await vm.InitializeAsync(cts.Token);
+
+        Assert.Equal(1, spy.CallCount);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private sealed class TokenCapturingDiscoveryService(
+        PackageSource source,
+        Action<CancellationToken>? onDiscover = null) : IUpdateDiscoveryService
+    {
+        public PackageSource Source { get; } = source;
+        public int CallCount { get; private set; }
+        public CancellationToken LastToken { get; private set; }
+
+        public Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
+        {
+            CallCount++;
+            LastToken = ct;
+            onDiscover?.Invoke(ct);
+            return Task.FromResult<IReadOnlyList<PackageItem>>(Array.Empty<PackageItem>());
+        }
     }
 }

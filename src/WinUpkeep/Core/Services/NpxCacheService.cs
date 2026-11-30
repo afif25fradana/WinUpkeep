@@ -13,16 +13,21 @@ using WinUpkeep.Core.Models;
 
 public sealed class NpxCacheService : INpxCacheService
 {
+    private static readonly string[] ConfigGetCacheArgs = ["config", "get", "cache"];
+
     private readonly IProcessRunner? _processRunner;
     private readonly string? _cacheRootOverride;
+    private readonly NodeCliResolver? _nodeResolver;
     private string? _resolvedRoot;
 
     public NpxCacheService(
         IProcessRunner? processRunner = null,
-        string? cacheRootOverride = null)
+        string? cacheRootOverride = null,
+        NodeCliResolver? nodeResolver = null)
     {
         _processRunner = processRunner;
         _cacheRootOverride = cacheRootOverride;
+        _nodeResolver = nodeResolver;
     }
 
     internal async Task<string> GetResolvedRootAsync(CancellationToken ct = default)
@@ -42,19 +47,17 @@ public sealed class NpxCacheService : INpxCacheService
             "npm-cache",
             "_npx");
 
-        var binaries = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-            ? new[] { "npm", "npm.cmd" }
-            : new[] { "npm" };
-
         var runner = _processRunner ?? new ProcessRunner();
+        var env = NodeCliResolution.CreateNpmEnvironment();
 
-        foreach (var binary in binaries)
+        foreach (var (fileName, arguments) in NodeCliResolution.GetInvocations(_nodeResolver, ConfigGetCacheArgs))
         {
             try
             {
                 var result = await runner.RunAsync(
-                    binary,
-                    new[] { "config", "get", "cache" },
+                    fileName,
+                    arguments,
+                    environmentVariables: env,
                     timeout: TimeSpan.FromSeconds(15),
                     ct: ct).ConfigureAwait(false);
 
@@ -68,11 +71,11 @@ public sealed class NpxCacheService : INpxCacheService
                     }
                 }
 
-                continue;
+                break;
             }
             catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
             {
-                // Binary not found at this name; try next fallback candidate
+                // Binary not found; try next fallback candidate
             }
         }
 
@@ -292,10 +295,10 @@ public sealed class NpxCacheService : INpxCacheService
 
             // No cancellation check after the rename: a cancel here would orphan the .deleting directory
 
-            // Recursive deletion with attribute stripping
+            // Recursive deletion with nested reparse-point pre-unlink and attribute stripping
             try
             {
-                StripReadOnlyAndHiddenAttributes(pathToPrune);
+                PrepareDirectoryForDeletion(pathToPrune);
                 Directory.Delete(pathToPrune, recursive: true);
                 progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Cache directory pruned successfully."));
                 return NpxDeleteStatus.Deleted;
@@ -393,49 +396,136 @@ public sealed class NpxCacheService : INpxCacheService
         return total;
     }
 
-    private static void StripReadOnlyAndHiddenAttributes(string targetPath)
+    private static void PrepareDirectoryForDeletion(string targetPath)
     {
-        try
+        if (Directory.Exists(targetPath))
         {
-            if (Directory.Exists(targetPath))
+            ClearReadOnlyAndHiddenIfPresent(targetPath);
+        }
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.None,
+            IgnoreInaccessible = true
+        };
+
+        var stack = new Stack<DirectoryInfo>();
+        stack.Push(new DirectoryInfo(targetPath));
+
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            IEnumerable<FileSystemInfo> entries;
+            try
             {
-                try
-                {
-                    var rootAttrs = File.GetAttributes(targetPath);
-                    if ((rootAttrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
-                    {
-                        File.SetAttributes(targetPath, rootAttrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
-                    }
-                }
-                catch
-                {
-                }
+                entries = current.EnumerateFileSystemInfos("*", options);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
+            {
+                continue;
             }
 
-            var options = new EnumerationOptions
+            foreach (var entry in entries)
             {
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint,
-                RecurseSubdirectories = true
-            };
-
-            foreach (var entry in Directory.EnumerateFileSystemEntries(targetPath, "*", options))
-            {
+                FileAttributes attrs;
                 try
                 {
-                    var attrs = File.GetAttributes(entry);
-                    if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
+                    attrs = entry.Attributes;
+                }
+                catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+                {
+                    continue;
+                }
+
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    // Never recurse into a junction or symlink; unlink it before Directory.Delete runs (dotnet/runtime#86249).
+                    UnlinkReparsePoint(entry.FullName, (attrs & FileAttributes.Directory) != 0);
+                    continue;
+                }
+
+                if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
+                {
+                    try
                     {
-                        File.SetAttributes(entry, attrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
+                        File.SetAttributes(entry.FullName, attrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
+                    }
+                    catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+                    {
+                        continue;
                     }
                 }
-                catch
+
+                if (entry is DirectoryInfo subDir)
                 {
+                    stack.Push(subDir);
                 }
             }
         }
-        catch
+    }
+
+    private static void ClearReadOnlyAndHiddenIfPresent(string path)
+    {
+        try
         {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
+            {
+                File.SetAttributes(path, attrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
+            }
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+        {
+        }
+    }
+
+    private static void UnlinkReparsePoint(string path, bool isDirectory)
+    {
+        try
+        {
+            DeleteReparseEntry(path, isDirectory);
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            FileAttributes attrs;
+            try
+            {
+                attrs = File.GetAttributes(path);
+            }
+            catch (Exception missing) when (missing is DirectoryNotFoundException or FileNotFoundException)
+            {
+                return;
+            }
+
+            if ((attrs & FileAttributes.ReadOnly) == 0)
+            {
+                throw;
+            }
+
+            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+            try
+            {
+                DeleteReparseEntry(path, isDirectory);
+            }
+            catch (Exception missing) when (missing is DirectoryNotFoundException or FileNotFoundException)
+            {
+            }
+        }
+    }
+
+    private static void DeleteReparseEntry(string path, bool isDirectory)
+    {
+        if (isDirectory)
+        {
+            Directory.Delete(path, recursive: false);
+        }
+        else
+        {
+            File.Delete(path);
         }
     }
 }

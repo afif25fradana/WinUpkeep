@@ -1,5 +1,6 @@
 namespace WinUpkeep.Tests.ViewModels;
 
+using System.IO;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Presentation.ViewModels;
@@ -192,5 +193,22 @@ public sealed class NpxCacheTabViewModelTests
         Assert.Equal("512 B", NpxCacheItemViewModel.FormatSize(512));
         Assert.Equal("1.5 KB", NpxCacheItemViewModel.FormatSize(1536));
         Assert.Equal("2.0 MB", NpxCacheItemViewModel.FormatSize(2 * 1024 * 1024));
+    }
+
+    [Fact]
+    public async Task ToggleProtected_WhenSettingsUpdateFails_DoesNotFlipRowAndLogsError()
+    {
+        _cache.ScanResults.Add(TestData.Npx("abc", 1024));
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+
+        _settings.NextUpdateException = new IOException("settings locked");
+        await vm.ToggleProtectedCommand.ExecuteAsync(row);
+
+        Assert.False(row.IsProtected);
+        Assert.DoesNotContain("abc", _settings.Settings.ProtectedNpxHashes);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("settings locked"));
     }
 }

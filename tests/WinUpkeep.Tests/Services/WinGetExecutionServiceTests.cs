@@ -38,6 +38,7 @@ public sealed class WinGetExecutionServiceTests
 
         var invocation = Assert.Single(fakeRunner.Invocations);
         Assert.Equal("winget", invocation.FileName);
+        Assert.Equal(TimeSpan.FromMinutes(10), invocation.Timeout);
         Assert.Equal(new[]
         {
             "upgrade",
@@ -103,6 +104,7 @@ public sealed class WinGetExecutionServiceTests
 
         Assert.Equal(PackageStatus.Success, result.Status);
         var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Null(invocation.Timeout);
         Assert.Contains("--interactive", invocation.Arguments);
         Assert.DoesNotContain("--silent", invocation.Arguments);
         Assert.DoesNotContain("--accept-source-agreements", invocation.Arguments);
@@ -249,5 +251,30 @@ public sealed class WinGetExecutionServiceTests
         Assert.Equal(PackageStatus.Failed, result.Status);
         Assert.Equal(-1, result.ExitCode);
         Assert.Contains("not found", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UpgradePackageAsync_CustomNonInteractiveTimeout_PassesConfiguredTimeout()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) => new ProcessResult(0, "", ""));
+        var customTimeout = TimeSpan.FromMinutes(2);
+        var service = new WinGetExecutionService(fakeRunner, nonInteractiveTimeout: customTimeout);
+
+        var result = await service.UpgradePackageAsync(CreatePackage(), interactive: false);
+
+        Assert.Equal(PackageStatus.Success, result.Status);
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal(customTimeout, invocation.Timeout);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void Constructor_NonPositiveTimeout_ThrowsArgumentOutOfRangeException(int seconds)
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) => new ProcessResult(0, "", ""));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new WinGetExecutionService(fakeRunner, nonInteractiveTimeout: TimeSpan.FromSeconds(seconds)));
     }
 }

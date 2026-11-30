@@ -165,20 +165,40 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
             return;
         }
 
-        row.IsProtected = !row.IsProtected;
+        bool targetProtected = !row.IsProtected;
 
-        // Reload before writing: the updates tab writes the same file and would otherwise be clobbered
-        _settings = SettingsSnapshot.Copy(await _settingsRepository.LoadSettingsAsync().ConfigureAwait(true));
-        if (row.IsProtected)
+        try
         {
-            _settings.ProtectedNpxHashes.Add(row.Hash);
-        }
-        else
-        {
-            _settings.ProtectedNpxHashes.Remove(row.Hash);
-        }
+            var updated = await _settingsRepository.UpdateAsync(current =>
+            {
+                var nextProtected = new HashSet<string>(current.ProtectedNpxHashes, StringComparer.OrdinalIgnoreCase);
+                if (targetProtected)
+                {
+                    nextProtected.Add(row.Hash);
+                }
+                else
+                {
+                    nextProtected.Remove(row.Hash);
+                }
 
-        await _settingsRepository.SaveSettingsAsync(_settings).ConfigureAwait(true);
+                return current with { ProtectedNpxHashes = nextProtected };
+            }).ConfigureAwait(true);
+
+            _settings = updated;
+            row.IsProtected = targetProtected;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                row.Hash,
+                $"Could not update protected status: {ex.Message}",
+                IsError: true));
+        }
     }
 
     private async Task LoadItemsAsync()

@@ -16,13 +16,24 @@ public sealed class WinGetExecutionService : IPackageExecutionService
         @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,63}$",
         RegexOptions.Compiled);
 
+    private static readonly TimeSpan DefaultNonInteractiveTimeout = TimeSpan.FromMinutes(10);
+
     private readonly IProcessRunner _processRunner;
+    private readonly TimeSpan _nonInteractiveTimeout;
 
     public PackageSource Source => PackageSource.WinGet;
 
-    public WinGetExecutionService(IProcessRunner processRunner)
+    public WinGetExecutionService(
+        IProcessRunner processRunner,
+        TimeSpan? nonInteractiveTimeout = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+        if (nonInteractiveTimeout is { } t && t <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nonInteractiveTimeout), "Timeout must be positive.");
+        }
+
+        _nonInteractiveTimeout = nonInteractiveTimeout ?? DefaultNonInteractiveTimeout;
     }
 
     public async Task<UpgradeResult> UpgradePackageAsync(
@@ -102,6 +113,7 @@ public sealed class WinGetExecutionService : IPackageExecutionService
                 arguments,
                 standardOutput: stdoutProgress,
                 standardError: stderrProgress,
+                timeout: interactive ? null : _nonInteractiveTimeout,
                 ct: ct).ConfigureAwait(false);
 
             if (result.TimedOut)
