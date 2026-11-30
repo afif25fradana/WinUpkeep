@@ -16,6 +16,16 @@ public sealed class WinGetExecutionService : IPackageExecutionService
         @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,63}$",
         RegexOptions.Compiled);
 
+    internal static bool IsValidPackageId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) &&
+        !id.EndsWith('…') &&
+        !id.EndsWith("...") &&
+        PackageIdRegex.IsMatch(id);
+
+    internal static bool IsValidSourceName(string? sourceName) =>
+        !string.IsNullOrWhiteSpace(sourceName) &&
+        SourceNameRegex.IsMatch(sourceName);
+
     private static readonly TimeSpan DefaultNonInteractiveTimeout = TimeSpan.FromMinutes(10);
 
     private readonly IProcessRunner _processRunner;
@@ -58,14 +68,14 @@ public sealed class WinGetExecutionService : IPackageExecutionService
             return new UpgradeResult(PackageStatus.ManualUpgradeRequired, -1, msg);
         }
 
-        if (!PackageIdRegex.IsMatch(package.Id))
+        if (!IsValidPackageId(package.Id))
         {
             var msg = $"Invalid package identifier '{package.Id}'.";
             progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
             return new UpgradeResult(PackageStatus.Failed, -1, msg);
         }
 
-        if (!string.IsNullOrWhiteSpace(package.SourceName) && !SourceNameRegex.IsMatch(package.SourceName))
+        if (!string.IsNullOrWhiteSpace(package.SourceName) && !IsValidSourceName(package.SourceName))
         {
             var msg = $"Invalid source name '{package.SourceName}'.";
             progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
