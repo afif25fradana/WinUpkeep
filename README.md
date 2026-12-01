@@ -2,9 +2,6 @@
 
 WinUpkeep is an in-development Windows 11 desktop maintenance utility built to consolidate personal package updates and cache cleanup workflows across Windows Package Manager (`winget`), global `npm` packages, and ephemeral `npx` caches into a single desktop interface.
 
-> [!NOTE]
-> This is an active personal utility project in development targeting .NET 10 on Windows 11. Core domain services, CLI parsers, and UI views are currently being built out.
-
 ---
 
 ## Why I Built This
@@ -13,7 +10,7 @@ Keeping a Windows 11 workstation up to date usually means juggling multiple CLI 
 
 WinUpkeep consolidates these workflows:
 - **Unified Package Updates**: Reviews pending WinGet and global npm packages in one place, flagging npm major upgrades (`Major` badge), surfacing self-updating WinGet apps with inline advice, and dimming ignored items.
-- **Single-UAC Elevation Boundary**: Runs elevated WinGet updates without prompting for administrative consent on every package. An on-demand background worker handles privileged installations over an authenticated in-memory duplex Named Pipe while the main desktop UI stays a standard user process.
+- **Single-UAC Elevation Boundary**: Runs elevated WinGet updates without prompting for administrative consent on every package. An on-demand background worker handles privileged installations over an authenticated duplex Windows Named Pipe while the main desktop UI stays a standard user process.
 - **Crash-Resilient npx Cache Pruning**: Scans npx caches read-only and prunes stale directories using atomic folder renaming to safely test for file locks, with automatic cleanup of partial deletions left behind by prior crashes.
 
 ### Scope Boundaries
@@ -67,20 +64,23 @@ WinUpkeep.slnx
 ├── src/
 │   └── WinUpkeep/              # Desktop app (.NET 10, C# 14, WPF-UI)
 │       ├── Program.cs          # [STAThread] Main (headless worker & GUI)
-│       ├── App.xaml[.cs]       # Pure DI startup composition root
-│       ├── Presentation/       # ViewModels and Fluent 2 views
-│       │   └── Views/
-│       │       ├── MainWindow.xaml     # FluentWindow with TitleBar & shell
-│       │       └── MainWindow.xaml.cs  # SystemThemeWatcher.Watch(this)
+│       ├── App.xaml[.cs]       # Pure DI startup composition root & crash log
+│       ├── Presentation/       # ViewModels, services, converters & Fluent 2 views
+│       │   ├── Converters/     # Value converters (PackageDisplay, InverseBoolean)
+│       │   ├── Services/       # ContentDialogConfirmationService (IDialogService)
+│       │   ├── ViewModels/     # Main, Updates, NpxCache & LogDrawer ViewModels
+│       │   └── Views/          # MainWindow (Mica + ContentDialogHost) & tab views
 │       ├── Core/               # Models, interfaces, and CLI parsers
-│       │   ├── Models/         # PackageItem, UpgradeResult, NpxCacheItem
-│       │   ├── Interfaces/     # Service contracts
-│       │   └── Services/       # WinGet, npm, and npx implementations
-│       ├── Ipc/                # Duplex Named Pipe & user SID ACL
+│       │   ├── Models/         # PackageItem, UpgradeResult, NpxCacheItem, AppSettings
+│       │   ├── Interfaces/     # Service & dialog contracts
+│       │   └── Services/       # WinGet, npm, npx, settings & ProcessRunner
+│       ├── Ipc/                # Duplex Windows Named Pipe & user SID ACL
 │       └── app.manifest        # asInvoker & longPathAware declaration
 └── tests/
     └── WinUpkeep.Tests/        # xUnit test suite
-        ├── Services/           # Table parsing & cache scanner tests
+        ├── AppStartupTests.cs  # Startup tab initialization & cancellation tests
+        ├── Fakes/              # In-memory test doubles & fixtures
         ├── Ipc/                # Duplex Named Pipe & UAC abort tests
-        └── ViewModels/         # Presentation state & command tests
+        ├── Services/           # Table parsing, settings & cache scanner tests
+        └── ViewModels/         # Presentation state, converter & command tests
 ```

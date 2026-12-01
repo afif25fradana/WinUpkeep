@@ -11,17 +11,20 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
     private readonly INpxCacheService _cacheService;
     private readonly ISettingsRepository _settingsRepository;
     private readonly IProgress<OperationLogEvent> _log;
+    private readonly IDialogService? _dialogService;
 
     private AppSettings _settings = new();
 
     public NpxCacheTabViewModel(
         INpxCacheService cacheService,
         ISettingsRepository settingsRepository,
-        IProgress<OperationLogEvent> log)
+        IProgress<OperationLogEvent> log,
+        IDialogService? dialogService = null)
     {
         _cacheService = cacheService ?? throw new ArgumentNullException(nameof(cacheService));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _dialogService = dialogService;
     }
 
     public ObservableCollection<NpxCacheItemViewModel> Items { get; } = new();
@@ -117,6 +120,24 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
                 "Entry is in use by a running process; close it before deleting.",
                 IsError: true));
             return;
+        }
+
+        if (_dialogService is not null)
+        {
+            string message = row.IsProtected || !row.IsEmptyOrInvalid
+                ? $"Warning: {(row.IsProtected ? "this entry is protected" : "this entry is not empty")} ({row.PackagesDisplay}, {row.TotalSizeDisplay}). Delete cache entry '{row.Hash}'?"
+                : $"Delete empty cache entry '{row.Hash}' ({row.TotalSizeDisplay})?";
+
+            bool confirmed = await _dialogService.ConfirmAsync(
+                "Delete npx Cache Entry",
+                message,
+                primaryButtonText: "Delete",
+                closeButtonText: "Cancel").ConfigureAwait(true);
+
+            if (!confirmed)
+            {
+                return;
+            }
         }
 
         IsBusy = true;

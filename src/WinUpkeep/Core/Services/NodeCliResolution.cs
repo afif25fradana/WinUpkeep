@@ -30,12 +30,26 @@ internal static class NodeCliResolution
 
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            yield return ("cmd.exe", new[] { "/d", "/s", "/c", $"npm {string.Join(' ', npmArgs)}" });
+            yield return (ResolveCmdExe(), new[] { "/d", "/s", "/c", $"npm {string.Join(' ', npmArgs)}" });
         }
         else
         {
             yield return ("npm", npmArgs);
         }
+    }
+
+    internal static string ResolveCmdExe()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            var rooted = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            if (File.Exists(rooted))
+            {
+                return rooted;
+            }
+        }
+
+        return "cmd.exe";
     }
 
     internal static (string? NodePath, string? NpmCliPath) DefaultResolve()

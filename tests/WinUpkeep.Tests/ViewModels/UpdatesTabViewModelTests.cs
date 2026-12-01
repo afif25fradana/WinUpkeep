@@ -647,16 +647,22 @@ public sealed class UpdatesTabViewModelTests
     [Fact]
     public async Task Initialize_ForwardsCancellationTokenToDiscovery()
     {
-        var spy = new TokenCapturingDiscoveryService(PackageSource.WinGet);
+        bool linkedCancelled = false;
+        using var cts = new CancellationTokenSource();
+        var spy = new TokenCapturingDiscoveryService(PackageSource.WinGet, ct =>
+        {
+            Assert.True(ct.CanBeCanceled);
+            Assert.False(ct.IsCancellationRequested);
+            cts.Cancel();
+            linkedCancelled = ct.IsCancellationRequested;
+        });
         var settings = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
         var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { spy }, settings: settings);
 
-        using var cts = new CancellationTokenSource();
         await vm.InitializeAsync(cts.Token);
 
         Assert.Equal(1, spy.CallCount);
-        Assert.Equal(cts.Token, spy.LastToken);
-        Assert.True(spy.LastToken.CanBeCanceled);
+        Assert.True(linkedCancelled);
     }
 
     [Fact]
@@ -871,6 +877,133 @@ public sealed class UpdatesTabViewModelTests
             LastToken = ct;
             onDiscover?.Invoke(ct);
             return Task.FromResult<IReadOnlyList<PackageItem>>(Array.Empty<PackageItem>());
+        }
+    }
+
+    [Fact]
+    public async Task Cancel_WhileCheckUpdatesRunning_CancelsDiscoveryAndLogsCancellation()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discovery = new BlockingDiscoveryService(PackageSource.WinGet, started);
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery });
+
+        var checkTask = vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(vm.CancelCommand.CanExecute(null));
+        vm.CancelCommand.Execute(null);
+
+        await checkTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.CancelCommand.CanExecute(null));
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Cancel_WhileInitializeAutoCheckRunningWithCancelableToken_CancelsDiscoveryAndLogsCancellation()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discovery = new BlockingDiscoveryService(PackageSource.WinGet, started);
+        var settings = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery }, settings: settings);
+        using var cts = new CancellationTokenSource();
+
+        var initTask = vm.InitializeAsync(cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(vm.CancelCommand.CanExecute(null));
+        vm.CancelCommand.Execute(null);
+
+        await initTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.CancelCommand.CanExecute(null));
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void IsBusy_DisablesActionCommandsAndEnablesCancelCommand()
+    {
+        var vm = CreateVm();
+        vm.Packages.Add(new PackageItemViewModel(TestData.WinGet("Git.Git")));
+
+        Assert.False(vm.CancelCommand.CanExecute(null));
+        Assert.True(vm.SelectAllCommand.CanExecute(null));
+        Assert.True(vm.RetryInteractiveCommand.CanExecute(vm.Packages[0]));
+        Assert.True(vm.IgnoreCommand.CanExecute(vm.Packages[0]));
+        Assert.True(vm.UnignoreCommand.CanExecute(vm.Packages[0]));
+
+        vm.IsBusy = true;
+
+        Assert.True(vm.CancelCommand.CanExecute(null));
+        Assert.False(vm.SelectAllCommand.CanExecute(null));
+        Assert.False(vm.RetryInteractiveCommand.CanExecute(vm.Packages[0]));
+        Assert.False(vm.IgnoreCommand.CanExecute(vm.Packages[0]));
+        Assert.False(vm.UnignoreCommand.CanExecute(vm.Packages[0]));
+        Assert.False(vm.UpdateSelectedCommand.CanExecute(null));
+        Assert.False(vm.UpdateAllElevatedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void UpdateCommands_CanExecuteReflectsSelectionAndBusyState()
+    {
+        var vm = CreateVm();
+        Assert.False(vm.UpdateSelectedCommand.CanExecute(null));
+        Assert.False(vm.UpdateAllElevatedCommand.CanExecute(null));
+
+        var row = new PackageItemViewModel(TestData.WinGet("Git.Git"));
+        vm.Packages.Add(row);
+
+        Assert.True(vm.UpdateSelectedCommand.CanExecute(null));
+        Assert.True(vm.UpdateAllElevatedCommand.CanExecute(null));
+
+        row.IsSelected = false;
+
+        Assert.False(vm.UpdateSelectedCommand.CanExecute(null));
+        Assert.False(vm.UpdateAllElevatedCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_WhenAnyWinGetCancelled_SkipsNpmPackages()
+    {
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+        var elevated = new FakeElevatedExecutionService
+        {
+            Handler = pkg => string.Equals(pkg.Id, "WinGet.Cancelled", StringComparison.OrdinalIgnoreCase)
+                ? new UpgradeResult(PackageStatus.Cancelled, -1, "Cancelled")
+                : new UpgradeResult(PackageStatus.Success, 0)
+        };
+
+        var vm = new UpdatesTabViewModel(
+            new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("WinGet.Success"), TestData.WinGet("WinGet.Cancelled")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            new IPackageExecutionService[] { npmExec },
+            elevated,
+            new InMemorySettingsRepository(),
+            _log);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Empty(npmExec.Invocations);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("npm packages were skipped", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private sealed class BlockingDiscoveryService(
+        PackageSource source,
+        TaskCompletionSource started) : IUpdateDiscoveryService
+    {
+        public PackageSource Source { get; } = source;
+
+        public async Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
+        {
+            started.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            return Array.Empty<PackageItem>();
         }
     }
 }

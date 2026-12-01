@@ -99,4 +99,29 @@ public sealed class AppStartupTests
         Assert.Equal(0, discovery.CallCount);
         Assert.Empty(log.Items);
     }
+
+    [Fact]
+    public void WriteCrashLog_WritesDiagnosticEntryToLogFile()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winupkeep-crash-test-{Guid.NewGuid():N}");
+        var crashLogPath = Path.Combine(tempDir, "crash.log");
+
+        try
+        {
+            App.WriteCrashLog("DispatcherUnhandledException", new InvalidOperationException("Boom"), crashLogPath);
+
+            Assert.True(File.Exists(crashLogPath));
+            var content = File.ReadAllText(crashLogPath);
+            Assert.Contains("DispatcherUnhandledException", content);
+            Assert.Contains("InvalidOperationException", content);
+            Assert.Contains("Boom", content);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

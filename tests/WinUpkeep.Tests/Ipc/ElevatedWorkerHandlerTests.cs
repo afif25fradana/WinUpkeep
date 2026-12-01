@@ -586,4 +586,62 @@ public sealed class ElevatedWorkerHandlerTests
             throw new InvalidOperationException("Simulated package failure");
         }
     }
+
+    [Fact]
+    public async Task RunAsync_ReaderLoopNonCancellationException_LogsToFatalLog()
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_FatalLog_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var (server, worker, s2w, w2s) = CreateDuplexRig();
+            await using var _ = server;
+            await using var __ = worker;
+
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handler = new ElevatedWorkerHandler(new BlockingStartExecutionService(firstStarted), fatalLogPath);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workerTask = handler.RunAsync(worker, TestToken, cts.Token);
+
+            Assert.IsType<AuthMessage>(await server.ReadAsync(cts.Token));
+            await server.WriteAsync(new RunBatchMessage([
+                new BatchPackageTarget("Pkg.One", "Pkg One", "1.0.0", "2.0.0", "winget")
+            ]), cts.Token);
+
+            await firstStarted.Task.WaitAsync(cts.Token);
+
+            // Send invalid JSON without newline? No, write malformed JSON + newline so ReadAsync throws InvalidDataException/JsonException
+            await s2w.Writer.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{invalid-json\n"), cts.Token);
+            await s2w.Writer.FlushAsync(cts.Token);
+
+            var messages = await DrainUntilBatchResultAsync(server, cts.Token);
+            await s2w.Writer.CompleteAsync();
+            await w2s.Writer.CompleteAsync();
+            await workerTask;
+
+            Assert.True(File.Exists(fatalLogPath));
+            var logText = await File.ReadAllTextAsync(fatalLogPath);
+            Assert.Contains("IPC reader loop failed", logText);
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    private sealed class BlockingStartExecutionService(TaskCompletionSource started) : IPackageExecutionService
+    {
+        public PackageSource Source => PackageSource.WinGet;
+
+        public async Task<UpgradeResult> UpgradePackageAsync(
+            PackageItem package,
+            bool interactive = false,
+            IProgress<OperationLogEvent>? progress = null,
+            CancellationToken ct = default)
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return new UpgradeResult(PackageStatus.Success, 0);
+        }
+    }
 }

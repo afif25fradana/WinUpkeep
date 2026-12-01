@@ -70,7 +70,7 @@ public static class WinGetCliParser
                 {
                     var headerLine = lines[i - 1];
                     (nameCol, idCol, versionCol, availableCol, sourceCol) = ResolveHeaderOffsets(headerLine);
-                    inTable = (nameCol >= 0 && idCol >= 0 && versionCol >= 0 && availableCol >= 0);
+                    inTable = (nameCol >= 0 && idCol >= 0 && (availableCol >= 0 || sourceCol >= 0));
                 }
                 continue;
             }
@@ -93,9 +93,13 @@ public static class WinGetCliParser
             }
 
             var name = SafeSlice(line, nameCol, idCol);
-            var id = SafeSlice(line, idCol, versionCol);
-            var version = SafeSlice(line, versionCol, availableCol);
-            var available = sourceCol > 0 ? SafeSlice(line, availableCol, sourceCol) : SafeSlice(line, availableCol);
+            int idEnd = versionCol >= 0 ? versionCol : sourceCol;
+            var id = SafeSlice(line, idCol, idEnd);
+            int versionEnd = availableCol >= 0 ? availableCol : sourceCol;
+            var version = versionCol >= 0 ? SafeSlice(line, versionCol, versionEnd) : string.Empty;
+            var available = availableCol >= 0
+                ? (sourceCol > 0 ? SafeSlice(line, availableCol, sourceCol) : SafeSlice(line, availableCol))
+                : string.Empty;
             var source = sourceCol > 0 ? SafeSlice(line, sourceCol) : null;
 
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name))
@@ -133,9 +137,22 @@ public static class WinGetCliParser
         int available = headerLine.IndexOf("Available", StringComparison.OrdinalIgnoreCase);
         int source = headerLine.IndexOf("Source", StringComparison.OrdinalIgnoreCase);
 
-        if (name >= 0 && id > name && version > id && available > version)
+        if (name >= 0 && id > name)
         {
-            return (name, id, version, available, source);
+            if (version > id && available > version)
+            {
+                return (name, id, version, available, source);
+            }
+
+            if (available < 0 && version > id && source > version)
+            {
+                return (name, id, version, -1, source);
+            }
+
+            if (version < 0 && available < 0 && source > id)
+            {
+                return (name, id, -1, -1, source);
+            }
         }
 
         // Fallback for non-English headers (German, French, etc.) based on whitespace token boundaries

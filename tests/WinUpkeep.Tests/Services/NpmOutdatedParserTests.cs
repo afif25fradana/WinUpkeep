@@ -1,5 +1,6 @@
 namespace WinUpkeep.Tests.Services;
 
+using System.Text.Json;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
 
@@ -81,11 +82,10 @@ public sealed class NpmOutdatedParserTests
     }
 
     [Fact]
-    public void ParseOutdatedJson_NonJsonErrorOutput_ReturnsEmptyListWithoutCrashing()
+    public void ParseOutdatedJson_NonJsonErrorOutput_ThrowsJsonException()
     {
         const string errorOutput = "npm ERR! code ENOENT\nnpm ERR! syscall spawn git";
-        var packages = NpmOutdatedParser.ParseOutdatedJson(errorOutput, 1);
-        Assert.Empty(packages);
+        Assert.ThrowsAny<JsonException>(() => NpmOutdatedParser.ParseOutdatedJson(errorOutput, 1));
     }
 
     [Theory]
@@ -133,9 +133,70 @@ public sealed class NpmOutdatedParserTests
     }
 
     [Fact]
-    public void ParseOutdatedJson_UnexpectedExitCode_ReturnsEmptyList()
+    public void ParseOutdatedJson_UnexpectedExitCode_ThrowsInvalidOperationException()
     {
-        var packages = NpmOutdatedParser.ParseOutdatedJson(SampleOutdatedJson, exitCode: 127);
+        Assert.Throws<InvalidOperationException>(() =>
+            NpmOutdatedParser.ParseOutdatedJson(SampleOutdatedJson, exitCode: 127));
+    }
+
+    [Theory]
+    [InlineData("1.0.0; calc.exe")]
+    [InlineData("1.0.0 & dir")]
+    [InlineData("1.0.0 | whoami")]
+    [InlineData("`rm -rf /`")]
+    public void ParseOutdatedJson_SecurityValidation_RejectsInjectedWantedVersionMetacharacters(string maliciousVersion)
+    {
+        string json = $$"""
+            {
+              "safe-package": {
+                "current": "1.0.0",
+                "wanted": "{{maliciousVersion}}",
+                "latest": "1.1.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
         Assert.Empty(packages);
+    }
+
+    [Theory]
+    [InlineData("1.0.0; calc.exe")]
+    [InlineData("1.0.0 & dir")]
+    [InlineData("1.0.0 | whoami")]
+    [InlineData("`rm -rf /`")]
+    public void ParseOutdatedJson_SecurityValidation_RejectsInjectedCurrentVersionMetacharacters(string maliciousVersion)
+    {
+        string json = $$"""
+            {
+              "safe-package": {
+                "current": "{{maliciousVersion}}",
+                "wanted": "1.1.0",
+                "latest": "1.1.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+        Assert.Empty(packages);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_MissingWantedField_FallsBackToLatestVersion()
+    {
+        const string json = """
+            {
+              "some-tool": {
+                "current": "1.0.0",
+                "latest": "1.3.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+
+        var pkg = Assert.Single(packages);
+        Assert.Equal("1.3.0", pkg.WantedVersion);
+        Assert.Equal("1.3.0", pkg.AvailableVersion);
     }
 }

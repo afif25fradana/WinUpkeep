@@ -95,6 +95,8 @@ public sealed class ProcessRunner : IProcessRunner
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             SafeKillProcessTree(process, stderrSb, stderrLock, standardError);
+            ObserveFault(stdoutTask);
+            ObserveFault(stderrTask);
             throw new OperationCanceledException(ct);
         }
         catch (OperationCanceledException) when (timeoutCts?.IsCancellationRequested == true)
@@ -105,6 +107,7 @@ public sealed class ProcessRunner : IProcessRunner
 
         // Bounded stream drainage to prevent deadlocks from inherited grandchild pipes
         bool drainTimedOut = false;
+        string? drainError = null;
         var drainTask = Task.WhenAll(stdoutTask, stderrTask);
         try
         {
@@ -117,9 +120,10 @@ public sealed class ProcessRunner : IProcessRunner
             drainTimedOut = true;
             ObserveFault(drainTask);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Reader faulted; the exception is observed by this await, captured output stands
+            drainError = $"Output drain faulted ({ex.GetType().Name}: {ex.Message}).";
         }
 
         if (ct.IsCancellationRequested)
@@ -144,6 +148,11 @@ public sealed class ProcessRunner : IProcessRunner
         if (drainTimedOut)
         {
             finalStderr += $"Output drain timed out after 500ms; remaining stream data was discarded.{Environment.NewLine}";
+        }
+
+        if (drainError is not null)
+        {
+            finalStderr += $"{drainError}{Environment.NewLine}";
         }
 
         return new ProcessResult(

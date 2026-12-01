@@ -3,6 +3,7 @@ namespace WinUpkeep.Tests.Services;
 using System.IO;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
+using WinUpkeep.Tests.Fakes;
 
 public sealed class JsonSettingsRepositoryTests : IDisposable
 {
@@ -279,5 +280,35 @@ public sealed class JsonSettingsRepositoryTests : IDisposable
             Assert.False(result.AutoCheckOnLaunch);
             Assert.Contains("WinGet:Seed", result.IgnoredPackages);
         }
+    }
+
+    [Fact]
+    public async Task LoadSettingsAsync_WhenFileIsCorruptAndProgressProvided_LogsWarningAndReturnsDefaults()
+    {
+        await File.WriteAllTextAsync(_settingsFilePath, "{ corrupt-json: [");
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+        var log = new CollectingProgress<OperationLogEvent>();
+
+        var settings = await repo.LoadSettingsAsync(log);
+
+        Assert.NotNull(settings);
+        Assert.Equal(1, settings.Version);
+        Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("JsonException", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task LoadSettingsAsync_WhenFileIsLockedAndProgressProvided_LogsWarningAndReturnsDefaults()
+    {
+        await File.WriteAllTextAsync(_settingsFilePath, "{}");
+        using var exclusiveLock = new FileStream(_settingsFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var repo = new JsonSettingsRepository(_settingsFilePath);
+        var log = new CollectingProgress<OperationLogEvent>();
+
+        var settings = await repo.LoadSettingsAsync(log);
+
+        Assert.NotNull(settings);
+        Assert.Equal(1, settings.Version);
+        Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("IOException", StringComparison.OrdinalIgnoreCase));
     }
 }

@@ -37,7 +37,7 @@ public sealed class WinGetExecutionServiceTests
         Assert.Equal(0, result.ExitCode);
 
         var invocation = Assert.Single(fakeRunner.Invocations);
-        Assert.Equal("winget", invocation.FileName);
+        Assert.Equal(WinGetExecutionService.ResolveWinGetExe(), invocation.FileName);
         Assert.Equal(TimeSpan.FromMinutes(10), invocation.Timeout);
         Assert.Equal(new[]
         {

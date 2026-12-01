@@ -388,4 +388,171 @@ public sealed class WinGetDiscoveryServiceTests
         var resolved = result[0];
         Assert.Equal("Microsoft.VisualStudio.2022.Community", resolved.Id);
     }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenTimedOut_ThrowsTimeoutException()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(-1, string.Empty, "Timed out", TimedOut: true));
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => service.DiscoverUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenUnexpectedExitCode_ThrowsInvalidOperationException()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(2, string.Empty, "Unexpected failure"));
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DiscoverUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenTruncatedIdResolvedViaFourColumnList_ResolvesFullId()
+    {
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Visual Studio 2022    Microsoft.VisualStudi… 17.0.0  17.1.0    winget
+            1 upgrade available.
+            """;
+
+        const string listOutput = """
+            Name                  Id                                    Version Source
+            --------------------------------------------------------------------------
+            Visual Studio 2022    Microsoft.VisualStudio.2022.Community 17.0.0  winget
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            if (args.Contains("list"))
+            {
+                return new ProcessResult(0, listOutput, string.Empty);
+            }
+
+            return new ProcessResult(1, string.Empty, "Unknown command");
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var resolved = Assert.Single(result);
+        Assert.Equal("Microsoft.VisualStudio.2022.Community", resolved.Id);
+        Assert.Equal("winget", resolved.SourceName);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenShowReturnsMultipleMatchesExitCode_CorrelatesByNameOrMarksAmbiguous()
+    {
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudi… 1.80.0  1.81.0    winget
+            1 upgrade available.
+            """;
+
+        const string showOutput = """
+            Multiple packages found matching input criteria. Please refine the input.
+            Name                  Id                                    Source
+            ------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudioCode            winget
+            Visual Studio 2022    Microsoft.VisualStudio.2022.Community winget
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            if (args.Contains("list"))
+            {
+                return new ProcessResult(-1978335212, "No installed package found matching input criteria.", string.Empty);
+            }
+
+            if (args.Contains("show"))
+            {
+                return new ProcessResult(-1978335210, showOutput, string.Empty);
+            }
+
+            return new ProcessResult(1, string.Empty, "Unknown command");
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var resolved = Assert.Single(result);
+        Assert.Equal("Microsoft.VisualStudioCode", resolved.Id);
+        Assert.Equal(PackageStatus.UpdateAvailable, resolved.Status);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenShowReturnsNotFoundExitCode_MarksManualUpgradeRequired()
+    {
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Unknown App           Vendor.MissingAppName… 1.0.0   2.0.0     winget
+            1 upgrade available.
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            return new ProcessResult(-1978335212, "No package found matching input criteria.", string.Empty);
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var unresolved = Assert.Single(result);
+        Assert.Equal(PackageStatus.ManualUpgradeRequired, unresolved.Status);
+        Assert.Equal("Unable to resolve truncated WinGet ID", unresolved.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("…", "winget")]
+    [InlineData("bad;id…", "winget")]
+    [InlineData("Valid.Prefix…", "bad;source")]
+    public async Task DiscoverUpdatesAsync_WhenTruncatedPrefixOrSourceInvalid_SkipsListAndShowInvocations(string id, string sourceName)
+    {
+        string initialOutput = $"""
+            Name       Id            Version Available Source
+            -------------------------------------------------
+            BadPkg     {id,-13} 1.0.0   2.0.0     {sourceName}
+            1 upgrade available.
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            Assert.Fail("Should not invoke winget list or show for invalid prefix or source.");
+            return new ProcessResult(1, string.Empty, string.Empty);
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var unresolved = Assert.Single(result);
+        Assert.Equal(PackageStatus.ManualUpgradeRequired, unresolved.Status);
+        Assert.Single(fakeRunner.Invocations);
+    }
 }

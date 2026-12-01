@@ -380,7 +380,7 @@ public sealed class NpxCacheServiceTests : IDisposable
 
         Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
         var invocation = Assert.Single(fakeRunner.Invocations);
-        Assert.Equal("cmd.exe", invocation.FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), invocation.FileName);
         Assert.Equal(new[] { "/d", "/s", "/c", "npm config get cache" }, invocation.Arguments);
     }
 
@@ -412,7 +412,7 @@ public sealed class NpxCacheServiceTests : IDisposable
         Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
         Assert.Equal(2, fakeRunner.Invocations.Count);
         Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
-        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), fakeRunner.Invocations[1].FileName);
         Assert.Equal(new[] { "/d", "/s", "/c", "npm config get cache" }, fakeRunner.Invocations[1].Arguments);
     }
 
@@ -527,6 +527,108 @@ public sealed class NpxCacheServiceTests : IDisposable
                 }
             }
             catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ScanCacheAsync_CorruptPackageJson_FlagsIsEmptyOrInvalidTrue()
+    {
+        var hashDir = Path.Combine(_tempCacheRoot, "corruptJsonHash");
+        Directory.CreateDirectory(hashDir);
+        await File.WriteAllTextAsync(Path.Combine(hashDir, "package.json"), "{ invalid-json ");
+
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+        var items = await service.ScanCacheAsync();
+
+        var item = Assert.Single(items);
+        Assert.Equal("corruptJsonHash", item.Hash);
+        Assert.True(item.IsEmptyOrInvalid);
+        Assert.Empty(item.Packages);
+    }
+
+    [Fact]
+    public async Task ScanCacheAsync_LockedPackageJson_SkipsEntryWithoutMarkingPrunable()
+    {
+        var hashDir = Path.Combine(_tempCacheRoot, "lockedPkgJsonHash");
+        Directory.CreateDirectory(hashDir);
+        var pkgJsonPath = Path.Combine(hashDir, "package.json");
+        await File.WriteAllTextAsync(pkgJsonPath, "{\"_npx\":{\"packages\":[\"cowsay@1.0.0\"]}}");
+
+        using var exclusiveLock = new FileStream(pkgJsonPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+        var items = await service.ScanCacheAsync();
+
+        Assert.Empty(items);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public async Task DeleteItemAsync_DotAndDotDot_RejectsAndReturnsFailed(string dotHash)
+    {
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+        var status = await service.DeleteItemAsync(dotHash);
+
+        Assert.Equal(NpxDeleteStatus.Failed, status);
+        Assert.True(Directory.Exists(_tempCacheRoot));
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_NestedFileSymlink_DeletesEntryAndPreservesExternalTarget()
+    {
+        string externalFile = Path.Combine(Path.GetTempPath(), "WinUpkeep_SymlinkTarget_" + Guid.NewGuid().ToString("N") + ".txt");
+        await File.WriteAllTextAsync(externalFile, "keep-file-target");
+
+        string hashDir = Path.Combine(_tempCacheRoot, "fileSymlinkHash");
+        string nestedDir = Path.Combine(hashDir, "node_modules", ".bin");
+        Directory.CreateDirectory(nestedDir);
+        string linkPath = Path.Combine(nestedDir, "tool.cmd");
+
+        try
+        {
+            try
+            {
+                File.CreateSymbolicLink(linkPath, externalFile);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+            catch (IOException)
+            {
+                return;
+            }
+
+            var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+            var status = await service.DeleteItemAsync("fileSymlinkHash");
+
+            Assert.Equal(NpxDeleteStatus.Deleted, status);
+            Assert.False(Directory.Exists(hashDir));
+            Assert.True(File.Exists(externalFile));
+        }
+        finally
+        {
+            try { if (File.Exists(externalFile)) File.Delete(externalFile); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task PruneOrphanedAsync_WhenOrphanedFolderLocked_ReturnsNonEmptyLockedHashes()
+    {
+        var lockedOrphanDir = Path.Combine(_tempCacheRoot, "lockedOrphan");
+        Directory.CreateDirectory(lockedOrphanDir);
+        var lockedFile = Path.Combine(lockedOrphanDir, "inuse.bin");
+        await File.WriteAllBytesAsync(lockedFile, new byte[64]);
+
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+
+        using (var _ = new FileStream(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var result = await service.PruneOrphanedAsync(new HashSet<string>());
+
+            Assert.Equal(0, result.DeletedCount);
+            Assert.Contains("lockedOrphan", result.LockedHashes);
         }
     }
 }

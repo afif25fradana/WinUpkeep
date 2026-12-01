@@ -17,6 +17,7 @@
     <Grid Margin="4,12,4,0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -41,7 +42,9 @@
                        Margin="16,0"
                        VerticalAlignment="Center"
                        Opacity="0.75"
-                       Text="Protected entries are skipped by pruning. Locked entries are marked Active / In Use and left untouched." />
+                       TextTrimming="CharacterEllipsis"
+                       Text="Protected entries are skipped by pruning. Locked entries are marked Active / In Use and left untouched."
+                       ToolTip="Protected entries are skipped by pruning. Locked entries are marked Active / In Use and left untouched." />
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="Cache size:" Opacity="0.7" VerticalAlignment="Center" />
@@ -52,13 +55,21 @@
             </StackPanel>
         </Grid>
 
-        <ui:DataGrid Grid.Row="1"
+        <ProgressBar Grid.Row="1"
+                     Height="4"
+                     Margin="0,0,0,6"
+                     IsIndeterminate="{Binding IsBusy}"
+                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+
+        <ui:DataGrid Grid.Row="2"
                      ItemsSource="{Binding Items}"
                      AutoGenerateColumns="False"
                      CanUserAddRows="False"
                      CanUserDeleteRows="False"
                      CanUserReorderColumns="False"
+                     CanUserResizeColumns="False"
                      CanUserResizeRows="False"
+                     EnableRowVirtualization="True"
                      IsReadOnly="True"
                      SelectionMode="Single"
                      SelectionUnit="FullRow"
@@ -80,44 +91,51 @@
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
+                                       Margin="11,0,8,0"
                                        Text="{Binding Hash}"
-                                       TextTrimming="CharacterEllipsis" />
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Hash}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Packages" Width="*">
+                <DataGridTemplateColumn Header="Packages" Width="*" MinWidth="180">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
+                                       Margin="11,0,8,0"
                                        Text="{Binding PackagesDisplay}"
-                                       TextTrimming="CharacterEllipsis" />
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding PackagesDisplay}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Size" Width="90">
-                    <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                            <TextBlock VerticalAlignment="Center" Text="{Binding TotalSizeDisplay}" />
-                        </DataTemplate>
-                    </DataGridTemplateColumn.CellTemplate>
-                </DataGridTemplateColumn>
-
-                <DataGridTemplateColumn Header="Last Used" Width="150">
+                <DataGridTemplateColumn Header="Size" Width="Auto">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
+                                       Margin="11,0,8,0"
+                                       Text="{Binding TotalSizeDisplay}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="Last Used" Width="Auto">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center"
+                                       Margin="11,0,8,0"
                                        Text="{Binding LastAccessedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm}}"
                                        Opacity="0.8" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="State" Width="220">
+                <DataGridTemplateColumn Header="State" Width="Auto">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
                                 <ui:Badge Content="Orphaned"
                                           Appearance="Caution"
                                           Margin="0,0,6,0"
@@ -134,10 +152,10 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="170">
+                <DataGridTemplateColumn Header="" Width="Auto">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
                                 <ui:Button Content="Protect"
                                            Appearance="Secondary"
                                            Command="{Binding DataContext.ToggleProtectedCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
@@ -152,12 +170,43 @@
                                            Appearance="Danger"
                                            Margin="6,0,0,0"
                                            Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                           CommandParameter="{Binding}" />
+                                           CommandParameter="{Binding}">
+                                    <ui:Button.Style>
+                                        <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsLockedByRunningProcess}" Value="True">
+                                                    <Setter Property="IsEnabled" Value="False" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </ui:Button.Style>
+                                </ui:Button>
                             </StackPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
             </ui:DataGrid.Columns>
         </ui:DataGrid>
+
+        <TextBlock Grid.Row="2"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   IsHitTestVisible="False"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Setter Property="Text" Value="No npx cache entries found" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Items.Count}" Value="0">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                            <Setter Property="Text" Value="Scanning npx cache..." />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
     </Grid>
 </UserControl>

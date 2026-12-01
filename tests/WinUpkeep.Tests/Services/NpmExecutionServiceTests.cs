@@ -120,7 +120,7 @@ public sealed class NpmExecutionServiceTests
 
         Assert.Equal(PackageStatus.Success, result.Status);
         var invocation = Assert.Single(fakeRunner.Invocations);
-        Assert.Equal("cmd.exe", invocation.FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), invocation.FileName);
         Assert.Equal(new[] { "/d", "/s", "/c", "npm install -g typescript@5.3.3" }, invocation.Arguments);
     }
 
@@ -244,7 +244,7 @@ public sealed class NpmExecutionServiceTests
         Assert.Equal(PackageStatus.Success, result.Status);
         Assert.Equal(2, fakeRunner.Invocations.Count);
         Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
-        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), fakeRunner.Invocations[1].FileName);
         Assert.Equal(new[] { "/d", "/s", "/c", "npm install -g typescript@5.3.3" }, fakeRunner.Invocations[1].Arguments);
     }
 

@@ -28,9 +28,17 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <ui:ToggleSwitch Grid.Column="0"
-                                 Content="Log"
-                                 IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:ToggleSwitch Content="Log"
+                                     IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                    <Ellipse Width="8"
+                             Height="8"
+                             Margin="8,0,0,0"
+                             VerticalAlignment="Center"
+                             Fill="{DynamicResource AccentFillColorDefaultBrush}"
+                             Visibility="{Binding HasEntries, Converter={StaticResource BoolToVisibility}}"
+                             ToolTip="Log contains entries" />
+                </StackPanel>
 
                 <TextBlock Grid.Column="1"
                            Margin="16,0"

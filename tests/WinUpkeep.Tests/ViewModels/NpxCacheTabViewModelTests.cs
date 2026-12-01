@@ -13,7 +13,8 @@ public sealed class NpxCacheTabViewModelTests
     private InMemorySettingsRepository _settings = new();
     private readonly CollectingProgress<OperationLogEvent> _log = new();
 
-    private NpxCacheTabViewModel CreateVm() => new(_cache, _settings, _log);
+    private NpxCacheTabViewModel CreateVm(IDialogService? dialogService = null) =>
+        new(_cache, _settings, _log, dialogService);
 
     [Fact]
     public async Task Scan_PopulatesItemsSortedBySizeAndTotals()
@@ -210,5 +211,59 @@ public sealed class NpxCacheTabViewModelTests
         Assert.False(row.IsProtected);
         Assert.DoesNotContain("abc", _settings.Settings.ProtectedNpxHashes);
         Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("settings locked"));
+    }
+
+    [Fact]
+    public async Task DeleteItem_WithDialogService_Confirmed_DeletesRow()
+    {
+        _cache.ScanResults.Add(TestData.Npx("gone", 1024));
+        var dialog = new FakeDialogService(result: true);
+
+        var vm = CreateVm(dialog);
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Equal(1, dialog.CallCount);
+        Assert.Empty(vm.Items);
+        Assert.Contains("gone", _cache.DeletedHashes);
+    }
+
+    [Fact]
+    public async Task DeleteItem_WithDialogService_Cancelled_AbortsDelete()
+    {
+        _cache.ScanResults.Add(TestData.Npx("keep", 1024));
+        var dialog = new FakeDialogService(result: false);
+
+        var vm = CreateVm(dialog);
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Equal(1, dialog.CallCount);
+        Assert.Single(vm.Items);
+        Assert.Empty(_cache.DeletedHashes);
+        Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task DeleteItem_ProtectedOrNonEmpty_IncludesWarningInDialogMessage()
+    {
+        _cache.ScanResults.Add(TestData.Npx("prot", 1024, isEmptyOrInvalid: false, "typescript@5.0.0"));
+        var dialog = new FakeDialogService(result: false);
+
+        var vm = CreateVm(dialog);
+        await vm.ScanCommand.ExecuteAsync(null);
+        var row = vm.Items.Single();
+        row.IsProtected = true;
+
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+
+        Assert.Equal(1, dialog.CallCount);
+        Assert.NotNull(dialog.LastMessage);
+        Assert.Contains("protected", dialog.LastMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("typescript@5.0.0", dialog.LastMessage, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -246,6 +246,43 @@ public sealed class NdjsonPipeChannelTests
         Assert.Equal(16, receivedIds.Count);
     }
 
+    [Fact]
+    public async Task ReadAsync_ExactMaxLineLength_SucceedsAndExceedingThrowsInvalidDataException()
+    {
+        const int maxBytes = 1_048_576;
+        string prefix = "{\"type\":\"logEvent\",\"timestampUtc\":\"2026-12-01T00:00:00Z\",\"packageId\":\"Git.Git\",\"message\":\"";
+        string suffix = "\",\"isError\":false}";
+        int overhead = Encoding.UTF8.GetByteCount(prefix) + Encoding.UTF8.GetByteCount(suffix);
+        string exactPayload = prefix + new string('a', maxBytes - overhead) + suffix + "\n";
+
+        await using (var exactMs = new MemoryStream(Encoding.UTF8.GetBytes(exactPayload)))
+        await using (var exactChannel = new NdjsonPipeChannel(exactMs, leaveOpen: true))
+        {
+            var msg = Assert.IsType<LogEventMessage>(await exactChannel.ReadAsync());
+            Assert.Equal(maxBytes - overhead, msg.Message.Length);
+        }
+
+        string oversizedPayload = prefix + new string('a', maxBytes - overhead + 1) + suffix + "\n";
+        await using var oversizedMs = new MemoryStream(Encoding.UTF8.GetBytes(oversizedPayload));
+        await using var oversizedChannel = new NdjsonPipeChannel(oversizedMs, leaveOpen: true);
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await oversizedChannel.ReadAsync());
+    }
+
+    [Fact]
+    public async Task DisposeAsync_LeaveOpenFalseAndTrue_DisposesOrPreservesStreamAccordingly()
+    {
+        var preservedStream = new MemoryStream();
+        var leaveOpenChannel = new NdjsonPipeChannel(preservedStream, leaveOpen: true);
+        await leaveOpenChannel.DisposeAsync();
+        Assert.True(preservedStream.CanRead);
+        await preservedStream.DisposeAsync();
+
+        var ownedStream = new MemoryStream();
+        var closingChannel = new NdjsonPipeChannel(ownedStream, leaveOpen: false);
+        await closingChannel.DisposeAsync();
+        Assert.False(ownedStream.CanRead);
+    }
+
     private sealed class ScriptedReadStream(params byte[][] chunks) : Stream
     {
         private int _index;

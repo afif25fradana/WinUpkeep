@@ -37,11 +37,21 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
         ProcessResult processResult;
         try
         {
-            processResult = await _processRunner.RunAsync("winget", args, timeout: TimeSpan.FromSeconds(60), ct: ct);
+            processResult = await _processRunner.RunAsync(WinGetExecutionService.ResolveWinGetExe(), args, timeout: TimeSpan.FromSeconds(60), ct: ct);
         }
         catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
         {
             return Array.Empty<PackageItem>();
+        }
+
+        if (processResult.TimedOut)
+        {
+            throw new TimeoutException("WinGet upgrade discovery timed out.");
+        }
+
+        if (processResult.ExitCode != 0 && processResult.ExitCode != 1)
+        {
+            throw new InvalidOperationException($"WinGet upgrade discovery failed with exit code {processResult.ExitCode}.");
         }
 
         if (string.IsNullOrWhiteSpace(processResult.StandardOutput))
@@ -77,8 +87,21 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
 
     private async Task<PackageItem> TryResolveTruncatedIdAsync(PackageItem item, CancellationToken ct)
     {
-        var prefix = item.Id.TrimEnd('…', '.', ' ');
+        const int WingetMultipleApplicationsFound = unchecked((int)0x8A150016); // -1978335210
 
+        var prefix = item.Id.TrimEnd('…', '.', ' ');
+        if (string.IsNullOrWhiteSpace(prefix) ||
+            !WinGetExecutionService.IsValidPackageId(prefix) ||
+            (!string.IsNullOrEmpty(item.SourceName) && !WinGetExecutionService.IsValidSourceName(item.SourceName)))
+        {
+            return item with
+            {
+                Status = PackageStatus.ManualUpgradeRequired,
+                ErrorMessage = "Unable to resolve truncated WinGet ID"
+            };
+        }
+
+        var wingetExe = WinGetExecutionService.ResolveWinGetExe();
         var listArgs = new List<string> { "list", "--id", prefix };
         if (!string.IsNullOrEmpty(item.SourceName))
         {
@@ -96,7 +119,7 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
         ProcessResult listResult;
         try
         {
-            listResult = await _processRunner.RunAsync("winget", listArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
+            listResult = await _processRunner.RunAsync(wingetExe, listArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
         }
         catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
         {
@@ -145,7 +168,7 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
             ProcessResult showResult;
             try
             {
-                showResult = await _processRunner.RunAsync("winget", showArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
+                showResult = await _processRunner.RunAsync(wingetExe, showArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
             }
             catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
             {
@@ -157,6 +180,24 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
             }
 
             if (showResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(showResult.StandardOutput))
+            {
+                var foundMatch = Regex.Match(
+                    showResult.StandardOutput,
+                    @"(?:Found\s+.*\[|^\s*Id:\s*)(?<id>[^\]\r\n]+)\]?",
+                    RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+                if (foundMatch.Success)
+                {
+                    var showId = foundMatch.Groups["id"].Value.Trim();
+                    if (showId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        !showId.EndsWith('…') &&
+                        !showId.EndsWith("..."))
+                    {
+                        return item with { Id = showId };
+                    }
+                }
+            }
+            else if (showResult.ExitCode == WingetMultipleApplicationsFound && !string.IsNullOrWhiteSpace(showResult.StandardOutput))
             {
                 var showCandidates = WinGetCliParser.ParseUpgradeOutput(showResult.StandardOutput);
                 var (showMatched, showAmbiguous) = MatchCandidate(showCandidates, item, prefix);
@@ -172,22 +213,6 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
                         Status = PackageStatus.ManualUpgradeRequired,
                         ErrorMessage = "Ambiguous truncated WinGet ID"
                     };
-                }
-
-                var foundMatch = Regex.Match(
-                    showResult.StandardOutput,
-                    @"(?:Found\s+.*\[|^\s*Id:\s*)(?<id>[^\]\r\n]+)\]?",
-                    RegexOptions.IgnoreCase | RegexOptions.Multiline);
-
-                if (foundMatch.Success)
-                {
-                    var showId = foundMatch.Groups["id"].Value.Trim();
-                    if (showId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                        !showId.EndsWith('…') &&
-                        !showId.EndsWith("..."))
-                    {
-                        return item with { Id = showId };
-                    }
                 }
             }
         }

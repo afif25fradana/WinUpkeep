@@ -164,6 +164,7 @@ public sealed class PipeServer : IElevatedExecutionService
         var psi = new ProcessStartInfo
         {
             FileName = executablePath,
+            WorkingDirectory = Environment.SystemDirectory,
             UseShellExecute = true,
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden

@@ -207,4 +207,44 @@ public sealed class WinGetCliParserTests
         Assert.Equal("1.1.0", packages[0].AvailableVersion);
         Assert.Equal("winget", packages[0].SourceName);
     }
+
+    [Fact]
+    public void ParseUpgradeOutput_FourColumnListTable_MapsSourceAndLeavesAvailableEmpty()
+    {
+        const string stdout = """
+            Name               Id                         Version       Source
+            --------------------------------------------------------------------
+            Visual Studio Code Microsoft.VisualStudioCode 1.80.0        winget
+            Git                Git.Git                    2.42.0        winget
+            """;
+
+        var packages = WinGetCliParser.ParseUpgradeOutput(stdout);
+
+        Assert.Equal(2, packages.Count);
+        Assert.Equal("Microsoft.VisualStudioCode", packages[0].Id);
+        Assert.Equal("1.80.0", packages[0].InstalledVersion);
+        Assert.Equal(string.Empty, packages[0].AvailableVersion);
+        Assert.Equal("winget", packages[0].SourceName);
+    }
+
+    [Fact]
+    public void ParseUpgradeOutput_ThreeColumnShowTable_MapsNameIdSource()
+    {
+        const string stdout = """
+            Multiple packages found matching input criteria. Please refine the input.
+            Name               Id                                    Source
+            ---------------------------------------------------------------
+            Visual Studio Code Microsoft.VisualStudioCode            winget
+            Visual Studio 2022 Microsoft.VisualStudio.2022.Community winget
+            """;
+
+        var packages = WinGetCliParser.ParseUpgradeOutput(stdout);
+
+        Assert.Equal(2, packages.Count);
+        Assert.Equal("Microsoft.VisualStudioCode", packages[0].Id);
+        Assert.Equal("Visual Studio Code", packages[0].Name);
+        Assert.Equal("winget", packages[0].SourceName);
+        Assert.Equal(string.Empty, packages[0].InstalledVersion);
+        Assert.Equal(string.Empty, packages[0].AvailableVersion);
+    }
 }

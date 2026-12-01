@@ -24,7 +24,10 @@ public sealed class JsonSettingsRepository : ISettingsRepository
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinUpkeep", "user_settings.json");
     }
 
-    public async Task<AppSettings> LoadSettingsAsync(CancellationToken ct = default)
+    public Task<AppSettings> LoadSettingsAsync(CancellationToken ct = default) =>
+        LoadSettingsAsync(log: null, ct);
+
+    public async Task<AppSettings> LoadSettingsAsync(IProgress<OperationLogEvent>? log, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -33,6 +36,11 @@ public sealed class JsonSettingsRepository : ISettingsRepository
         }
         catch (Exception ex) when (ex is JsonException or IOException)
         {
+            log?.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                "Settings",
+                $"Failed to load settings ({ex.GetType().Name}: {ex.Message}); using defaults.",
+                IsError: true));
             return new AppSettings();
         }
         finally

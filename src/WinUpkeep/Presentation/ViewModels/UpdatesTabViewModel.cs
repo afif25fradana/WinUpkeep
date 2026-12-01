@@ -1,6 +1,8 @@
 namespace WinUpkeep.Presentation.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinUpkeep.Core.Interfaces;
@@ -14,6 +16,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     private readonly ISettingsRepository _settingsRepository;
     private readonly IProgress<OperationLogEvent> _log;
 
+    private readonly HashSet<PackageItemViewModel> _subscribedRows = new();
     private AppSettings _settings = new();
     private CancellationTokenSource? _batchCts;
     private bool _isInitializing;
@@ -31,6 +34,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         _elevatedExecution = elevatedExecution ?? throw new ArgumentNullException(nameof(elevatedExecution));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+
+        Packages.CollectionChanged += Packages_CollectionChanged;
     }
 
     public ObservableCollection<PackageItemViewModel> Packages { get; } = new();
@@ -44,7 +49,12 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(
         nameof(CheckUpdatesCommand),
         nameof(UpdateSelectedCommand),
-        nameof(UpdateAllElevatedCommand))]
+        nameof(UpdateAllElevatedCommand),
+        nameof(SelectAllCommand),
+        nameof(RetryInteractiveCommand),
+        nameof(IgnoreCommand),
+        nameof(UnignoreCommand),
+        nameof(CancelCommand))]
     private bool _isBusy;
 
     [ObservableProperty]
@@ -59,7 +69,11 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     [ObservableProperty]
     private string? _discoveryWarning;
 
+    public bool HasSelection => Packages.Any(p => p.IsSelected);
+
     private bool CanStartBatch => !IsBusy;
+
+    private bool CanUpdateSelection => !IsBusy && HasSelection;
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -76,12 +90,14 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
         if (_settings.AutoCheckOnLaunch)
         {
-            await CheckUpdatesAsync(ct).ConfigureAwait(true);
+            await CheckUpdatesCoreAsync(ct).ConfigureAwait(true);
         }
     }
 
     [RelayCommand(CanExecute = nameof(CanStartBatch))]
-    private async Task CheckUpdatesAsync(CancellationToken ct = default)
+    private Task CheckUpdatesAsync() => CheckUpdatesCoreAsync(CancellationToken.None);
+
+    private async Task CheckUpdatesCoreAsync(CancellationToken ct)
     {
         if (IsBusy)
         {
@@ -91,6 +107,9 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
         IsBusy = true;
         DiscoveryWarning = null;
+        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _batchCts = linkedCts;
+        CancellationToken effectiveCt = linkedCts.Token;
 
         var previousSelection = Packages
             .ToDictionary(p => p.CompositeKey, p => p.IsSelected, StringComparer.OrdinalIgnoreCase);
@@ -104,7 +123,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             {
                 try
                 {
-                    var items = await service.DiscoverUpdatesAsync(IncludeUnknown, ct).ConfigureAwait(true);
+                    var items = await service.DiscoverUpdatesAsync(IncludeUnknown, effectiveCt).ConfigureAwait(true);
                     discovered.AddRange(items);
                 }
                 catch (OperationCanceledException)
@@ -151,11 +170,13 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
         finally
         {
+            linkedCts.Dispose();
+            _batchCts = null;
             IsBusy = false;
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanStartBatch))]
+    [RelayCommand(CanExecute = nameof(CanUpdateSelection))]
     private async Task UpdateSelectedAsync()
     {
         var selected = Packages.Where(p => p.IsSelected).ToList();
@@ -167,7 +188,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         await RunBatchAsync(ct => RunInProcessAsync(selected, interactive: false, ct)).ConfigureAwait(true);
     }
 
-    [RelayCommand(CanExecute = nameof(CanStartBatch))]
+    [RelayCommand(CanExecute = nameof(CanUpdateSelection))]
     private async Task UpdateAllElevatedAsync()
     {
         var selected = Packages.Where(p => p.IsSelected).ToList();
@@ -253,7 +274,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             // npm self-update last: a self-update would lock binaries the other installs need
             if (npmRows.Count > 0)
             {
-                if (winGetRows.Count > 0 && winGetRows.All(r => r.Status == PackageStatus.Cancelled))
+                if (winGetRows.Count > 0 && winGetRows.Any(r => r.Status == PackageStatus.Cancelled))
                 {
                     _log.Report(new OperationLogEvent(
                         DateTime.UtcNow,
@@ -268,7 +289,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }).ConfigureAwait(true);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
     private async Task RetryInteractiveAsync(PackageItemViewModel? row)
     {
         if (row is null || IsBusy)
@@ -291,7 +312,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }).ConfigureAwait(true);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
     private void SelectAll()
     {
         foreach (var row in VisiblePackages.Where(r => !r.IsIgnored && !r.RequiresExplicitTarget))
@@ -300,7 +321,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsBusy))]
     private void Cancel()
     {
         var cts = _batchCts;
@@ -319,10 +340,10 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
     private Task IgnoreAsync(PackageItemViewModel? row) => SetIgnoredAsync(row, ignored: true);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartBatch))]
     private Task UnignoreAsync(PackageItemViewModel? row) => SetIgnoredAsync(row, ignored: false);
 
     partial void OnShowIgnoredChanged(bool value) => ApplyFilter();
@@ -528,6 +549,68 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         row.Status = PackageStatus.Failed;
         row.ErrorMessage = message;
         _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Id, message, IsError: true));
+    }
+
+    private void Packages_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            foreach (var oldRow in _subscribedRows)
+            {
+                oldRow.PropertyChanged -= Row_PropertyChanged;
+            }
+            _subscribedRows.Clear();
+
+            foreach (var row in Packages)
+            {
+                if (_subscribedRows.Add(row))
+                {
+                    row.PropertyChanged += Row_PropertyChanged;
+                }
+            }
+        }
+        else
+        {
+            if (e.OldItems is not null)
+            {
+                foreach (PackageItemViewModel oldRow in e.OldItems)
+                {
+                    if (_subscribedRows.Remove(oldRow))
+                    {
+                        oldRow.PropertyChanged -= Row_PropertyChanged;
+                    }
+                }
+            }
+
+            if (e.NewItems is not null)
+            {
+                foreach (PackageItemViewModel newRow in e.NewItems)
+                {
+                    if (_subscribedRows.Add(newRow))
+                    {
+                        newRow.PropertyChanged += Row_PropertyChanged;
+                    }
+                }
+            }
+        }
+
+        RefreshHasSelection();
+    }
+
+    private void Row_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            string.Equals(e.PropertyName, nameof(PackageItemViewModel.IsSelected), StringComparison.Ordinal))
+        {
+            RefreshHasSelection();
+        }
+    }
+
+    private void RefreshHasSelection()
+    {
+        OnPropertyChanged(nameof(HasSelection));
+        UpdateSelectedCommand.NotifyCanExecuteChanged();
+        UpdateAllElevatedCommand.NotifyCanExecuteChanged();
     }
 
     private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>

@@ -105,6 +105,7 @@ public sealed class PipeServerTests
         var psi = PipeServer.CreateWorkerStartInfo(@"C:\Apps\WinUpkeep.exe", pipeName, token);
 
         Assert.Equal(@"C:\Apps\WinUpkeep.exe", psi.FileName);
+        Assert.Equal(Environment.SystemDirectory, psi.WorkingDirectory);
         Assert.True(psi.UseShellExecute);
         Assert.Equal("runas", psi.Verb);
         Assert.Equal(ProcessWindowStyle.Hidden, psi.WindowStyle);
@@ -563,6 +564,71 @@ public sealed class PipeServerTests
         Assert.True(result.WasCancelled);
 
         Assert.Equal(0, await mainTask.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task RunWinGetBatchElevatedAsync_PipeSecurityDacl_AllowsCurrentUserOnly()
+    {
+        var currentUserSid = WindowsIdentity.GetCurrent().User!;
+        AuthorizationRuleCollection? rules = null;
+        Task<int>? clientTask = null;
+
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            clientTask = Task.Run(async () =>
+            {
+                await using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(5000);
+                rules = PipesAclExtensions.GetAccessControl(client).GetAccessRules(true, true, typeof(SecurityIdentifier));
+                await using var channel = new NdjsonPipeChannel(client, leaveOpen: true);
+                await channel.WriteAsync(new AuthMessage(IpcProtocolDefaults.ProtocolVersion, authToken));
+                Assert.IsType<RunBatchMessage>(await channel.ReadAsync());
+                await channel.WriteAsync(new BatchResultMessage(new Dictionary<string, UpgradeResult>
+                {
+                    ["Git.Git"] = new UpgradeResult(PackageStatus.Success, 0)
+                }));
+                return 0;
+            });
+            return new PipeServer.LaunchedWorkerProcess(async ct => await clientTask!);
+        });
+
+        await server.RunWinGetBatchElevatedAsync([TestData.WinGet("Git.Git")]);
+        await clientTask!;
+
+        Assert.NotNull(rules);
+        var accessRules = rules!.Cast<PipeAccessRule>().ToList();
+        Assert.Single(accessRules);
+        Assert.Equal(currentUserSid, accessRules[0].IdentityReference);
+        Assert.Equal(AccessControlType.Allow, accessRules[0].AccessControlType);
+        Assert.Equal(PipeAccessRights.FullControl, accessRules[0].PipeAccessRights);
+    }
+
+    [Fact]
+    public async Task RunWinGetBatchElevatedAsync_StatusUpdateInstallingThenPrematureEof_SettlesAsFailed()
+    {
+        Task<int>? clientTask = null;
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            clientTask = Task.Run(async () =>
+            {
+                await using var client = new PipeClient(pipeName);
+                await client.ConnectAsync(TimeSpan.FromSeconds(5));
+                await client.WriteAsync(new AuthMessage(IpcProtocolDefaults.ProtocolVersion, authToken));
+                Assert.IsType<RunBatchMessage>(await client.ReadAsync());
+                await client.WriteAsync(new StatusUpdateMessage("Pkg.A", PackageStatus.Installing));
+                return 0;
+            });
+            return new PipeServer.LaunchedWorkerProcess(async ct => await clientTask!);
+        });
+
+        var log = new CollectingProgress<OperationLogEvent>();
+        var statuses = new CollectingProgress<(string PackageId, PackageStatus Status, string? Error)>();
+        var results = await server.RunWinGetBatchElevatedAsync([TestData.WinGet("Pkg.A")], log, statuses);
+        await clientTask!;
+
+        Assert.Equal(PackageStatus.Failed, results["Pkg.A"].Status);
+        Assert.Contains(statuses.Items, s => s.PackageId == "Pkg.A" && s.Status == PackageStatus.Installing);
+        Assert.Contains(statuses.Items, s => s.PackageId == "Pkg.A" && s.Status == PackageStatus.Failed);
     }
 
     private sealed class TrackingDisposable : IDisposable

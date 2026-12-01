@@ -52,6 +52,11 @@ public sealed class NpmDiscoveryService : IUpdateDiscoveryService
             return Array.Empty<PackageItem>();
         }
 
+        if (result.TimedOut)
+        {
+            throw new TimeoutException("npm outdated discovery timed out.");
+        }
+
         return NpmOutdatedParser.ParseOutdatedJson(result.StandardOutput, result.ExitCode);
     }
 }

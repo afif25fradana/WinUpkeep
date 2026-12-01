@@ -26,6 +26,21 @@ public sealed class WinGetExecutionService : IPackageExecutionService
         !string.IsNullOrWhiteSpace(sourceName) &&
         SourceNameRegex.IsMatch(sourceName);
 
+    internal static string ResolveWinGetExe()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            var rooted = Path.Combine(localAppData, "Microsoft", "WindowsApps", "winget.exe");
+            if (File.Exists(rooted))
+            {
+                return rooted;
+            }
+        }
+
+        return "winget";
+    }
+
     private static readonly TimeSpan DefaultNonInteractiveTimeout = TimeSpan.FromMinutes(10);
 
     private readonly IProcessRunner _processRunner;
@@ -119,7 +134,7 @@ public sealed class WinGetExecutionService : IPackageExecutionService
         try
         {
             var result = await _processRunner.RunAsync(
-                "winget",
+                ResolveWinGetExe(),
                 arguments,
                 standardOutput: stdoutProgress,
                 standardError: stderrProgress,

@@ -163,8 +163,9 @@ public sealed class ElevatedWorkerHandler
             {
                 // Expected during clean shutdown after writerPumpTask finishes.
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                WriteFatalLog($"IPC reader loop failed: {ex.GetType().Name}: {ex.Message}", authToken);
                 batchCts.Cancel();
             }
         }, CancellationToken.None);

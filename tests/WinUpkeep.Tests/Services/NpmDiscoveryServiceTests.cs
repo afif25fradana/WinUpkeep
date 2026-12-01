@@ -2,6 +2,7 @@ namespace WinUpkeep.Tests.Services;
 
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
 using WinUpkeep.Tests.Fakes;
@@ -71,7 +72,7 @@ public sealed class NpmDiscoveryServiceTests
         var result = await service.DiscoverUpdatesAsync();
 
         var invocation = Assert.Single(fakeRunner.Invocations);
-        Assert.Equal("cmd.exe", invocation.FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), invocation.FileName);
         Assert.Equal(
             new[] { "/d", "/s", "/c", "npm outdated -g --depth=0 --json --loglevel=error" },
             invocation.Arguments);
@@ -108,7 +109,7 @@ public sealed class NpmDiscoveryServiceTests
 
         Assert.Equal(2, fakeRunner.Invocations.Count);
         Assert.Equal("C:\\missing\\node.exe", fakeRunner.Invocations[0].FileName);
-        Assert.Equal("cmd.exe", fakeRunner.Invocations[1].FileName);
+        Assert.Equal(NodeCliResolution.ResolveCmdExe(), fakeRunner.Invocations[1].FileName);
         Assert.Equal(
             new[] { "/d", "/s", "/c", "npm outdated -g --depth=0 --json --loglevel=error" },
             fakeRunner.Invocations[1].Arguments);
@@ -128,5 +129,44 @@ public sealed class NpmDiscoveryServiceTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             service.DiscoverUpdatesAsync(ct: cts.Token));
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenTimedOut_ThrowsTimeoutException()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(-1, string.Empty, "Timed out", TimedOut: true));
+
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        await Assert.ThrowsAsync<TimeoutException>(() => service.DiscoverUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenUnexpectedExitCode_ThrowsInvalidOperationException()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(127, string.Empty, "Unexpected failure"));
+
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DiscoverUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenInvalidJson_ThrowsJsonException()
+    {
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(1, "npm ERR! not json", string.Empty));
+
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        await Assert.ThrowsAnyAsync<JsonException>(() => service.DiscoverUpdatesAsync());
     }
 }
