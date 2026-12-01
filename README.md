@@ -1,35 +1,29 @@
 # WinUpkeep
 
-WinUpkeep is an in-development Windows 11 desktop maintenance utility built to consolidate personal package updates and cache cleanup workflows across Windows Package Manager (`winget`), global `npm` packages, and ephemeral `npx` caches into a single desktop interface.
-
----
+WinUpkeep is a Windows 11 desktop utility that manages Windows Package Manager (`winget`) and global `npm` updates alongside `npx` cache cleanup.
 
 ## Why I Built This
 
-Keeping a Windows 11 workstation up to date usually means juggling multiple CLI tools (`winget upgrade`, `npm outdated -g`), dealing with repeated UAC prompts on individual installers, and letting forgotten `npx` caches silently consume gigabytes of disk space over time.
+Keeping a Windows 11 machine tidy usually means jumping between `winget upgrade` and `npm outdated -g`, clicking through repeated UAC prompts for individual installers, and letting old `npx` caches pile up on disk.
 
-WinUpkeep consolidates these workflows:
-- **Unified Package Updates**: Reviews pending WinGet and global npm packages in one place, flagging npm major upgrades (`Major` badge), surfacing self-updating WinGet apps with inline advice, and dimming ignored items.
-- **Single-UAC Elevation Boundary**: Runs elevated WinGet updates without prompting for administrative consent on every package. An on-demand background worker handles privileged installations over an authenticated duplex Windows Named Pipe while the main desktop UI stays a standard user process.
-- **Crash-Resilient npx Cache Pruning**: Scans npx caches read-only and prunes stale directories using atomic folder renaming to safely test for file locks, with automatic cleanup of partial deletions left behind by prior crashes.
+WinUpkeep handles all three in one app:
+- Lists pending `winget` and global `npm` updates together, flags `npm` major upgrades (`Major` badge), calls out self-updating `winget` apps with inline advice, and dims ignored items.
+- Keeps the main UI running as a standard user; elevated `winget` installs run in an on-demand background worker over an authenticated duplex Windows Named Pipe so UAC only prompts once per batch.
+- Scans `npx` caches read-only, uses atomic folder renames to detect open file locks before pruning stale directories, and cleans up partial deletions left by prior crashes.
 
 ### Scope Boundaries
 - **Supported**: Windows 11 (64-bit), Windows Package Manager (`winget.exe` v1.30+, inbox with App Installer), global `npm`, and `npx` cache directories.
 - **Out of Scope**: Third-party package managers (`scoop`, `choco`, `cargo`, `pip`), Windows OS debloating or privacy tweaks, and registry modification scripts.
 
----
-
 ## Quick Start
 
 ### Prerequisites
-- **Operating System**: Windows 11 (64-bit)
-- **.NET SDK**: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`net10.0-windows`)
-- **Package Manager**: Windows Package Manager (`winget.exe` v1.30+, inbox with App Installer)
-- **JavaScript Toolchain**: [Node.js](https://nodejs.org/) (v22+ LTS) with `npm`
+- Windows 11 (64-bit)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`net10.0-windows`)
+- Windows Package Manager (`winget.exe` v1.30+, inbox with App Installer)
+- [Node.js](https://nodejs.org/) v22+ LTS with `npm`
 
-### Building from Source
-
-Clone the repository and build the solution:
+### Build
 
 ```powershell
 git clone https://github.com/afif25fradana/WinUpkeep.git
@@ -37,15 +31,13 @@ cd WinUpkeep
 dotnet build WinUpkeep.slnx
 ```
 
-### Running Tests
-
-Execute the unit and integration test suite:
+### Test
 
 ```powershell
 dotnet test WinUpkeep.slnx --logger "console;verbosity=normal"
 ```
 
-### Running the Application
+### Run
 
 Launch the desktop UI as a standard user:
 
@@ -53,11 +45,7 @@ Launch the desktop UI as a standard user:
 dotnet run --project src/WinUpkeep/WinUpkeep.csproj
 ```
 
----
-
-## Architecture & Layout
-
-### Solution Structure
+## Solution Structure
 
 ```
 WinUpkeep.slnx
@@ -84,3 +72,7 @@ WinUpkeep.slnx
         ├── Services/           # Table parsing, settings & cache scanner tests
         └── ViewModels/         # Presentation state, converter & command tests
 ```
+
+## License
+
+Licensed under the [MIT License](LICENSE).
