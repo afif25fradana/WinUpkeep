@@ -25,7 +25,11 @@
 
         <ui:TitleBar Grid.Row="0" Title="WinUpkeep" />
 
-        <TabControl Grid.Row="1" MaxWidth="1400" Margin="12,4,12,0">
+        <TabControl Grid.Row="1"
+                    MaxWidth="1400"
+                    Margin="16,4,16,0"
+                    Style="{StaticResource FluentPivotTabControlStyle}"
+                    ItemContainerStyle="{StaticResource FluentPivotTabItemStyle}">
             <TabItem Header="Updates">
                 <views:UpdatesView DataContext="{Binding Updates}" />
             </TabItem>
@@ -34,7 +38,7 @@
             </TabItem>
         </TabControl>
 
-        <views:LogDrawerView Grid.Row="2" MaxWidth="1400" Margin="12,0,12,12" DataContext="{Binding LogDrawer}" />
+        <views:LogDrawerView Grid.Row="2" MaxWidth="1400" Margin="16,8,16,12" DataContext="{Binding LogDrawer}" />
 
         <ui:ContentDialogHost x:Name="RootContentDialog" Grid.Row="0" Grid.RowSpan="3" />
     </Grid>

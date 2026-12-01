@@ -12,10 +12,11 @@
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
     </UserControl.Resources>
 
-    <Border MaxWidth="1400"
-            BorderThickness="0,1,0,0"
+    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-            Padding="0,6,0,0">
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="12,8">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -30,11 +31,72 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <ui:ToggleSwitch Content="Log"
-                                     IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
+                    <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay}"
+                                  AutomationProperties.Name="Toggle activity log"
+                                  FocusVisualStyle="{DynamicResource DefaultControlFocusVisualStyle}"
+                                  MinHeight="34"
+                                  Padding="8,4"
+                                  Background="Transparent"
+                                  BorderThickness="0"
+                                  BorderBrush="Transparent"
+                                  Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                  VerticalAlignment="Center">
+                        <ToggleButton.Style>
+                            <Style TargetType="ToggleButton">
+                                <Setter Property="OverridesDefaultStyle" Value="True" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="RootBorder"
+                                                    Background="{TemplateBinding Background}"
+                                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                                    CornerRadius="6"
+                                                    Padding="{TemplateBinding Padding}"
+                                                    MinHeight="{TemplateBinding MinHeight}"
+                                                    SnapsToDevicePixels="True">
+                                                <ContentPresenter HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center"
+                                                                  RecognizesAccessKey="True" />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                                </Trigger>
+                                                <Trigger Property="IsPressed" Value="True">
+                                                    <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                                                </Trigger>
+                                                <Trigger Property="IsEnabled" Value="False">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ToggleButton.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon FontSize="16" VerticalAlignment="Center">
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="ui:SymbolIcon">
+                                        <Setter Property="Symbol" Value="ChevronUp20" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                                <Setter Property="Symbol" Value="ChevronDown20" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                            <TextBlock Text="Log"
+                                       Margin="6,0,0,0"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ToggleButton>
                     <Ellipse Width="8"
                              Height="8"
-                             Margin="8,0,0,0"
+                             Margin="6,0,0,0"
                              VerticalAlignment="Center"
                              Fill="{DynamicResource AccentFillColorDefaultBrush}"
                              Visibility="{Binding HasEntries, Converter={StaticResource BoolToVisibility}}"
@@ -46,7 +108,8 @@
                            VerticalAlignment="Center"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            FontSize="11"
-                           Text="stdout and stderr from discovery and upgrades." />
+                           TextTrimming="CharacterEllipsis"
+                           Text="Live output from scans, updates, and cache actions." />
 
                 <ui:Button Grid.Column="2"
                            Content="Clear"
@@ -79,6 +142,8 @@
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                             <Setter Property="AutomationProperties.Name" Value="{Binding AccessibilityText}" />
+                            <Setter Property="Padding" Value="8,4" />
+                            <Setter Property="Border.CornerRadius" Value="4" />
                         </Style>
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
