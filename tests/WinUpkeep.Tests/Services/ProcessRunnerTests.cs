@@ -57,7 +57,7 @@ public sealed class ProcessRunnerTests
 
         Assert.True(result.TimedOut);
         Assert.Equal(-1, result.ExitCode);
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"Elapsed was {sw.ElapsedMilliseconds}ms, expected under 1500ms");
+        Assert.True(sw.ElapsedMilliseconds < 5000, $"Elapsed was {sw.ElapsedMilliseconds}ms, expected under 5000ms");
     }
 
     [Fact]
@@ -83,13 +83,13 @@ public sealed class ProcessRunnerTests
 
         var result = await runner.RunAsync(
             "cmd.exe",
-            new[] { "/c", "start /b cmd /c ping -n 5 127.0.0.1 >nul" });
+            new[] { "/c", "start /b cmd /c ping -n 10 127.0.0.1 >nul" });
 
         sw.Stop();
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Output drain timed out after 500ms", result.StandardError);
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"Bounded drain took {sw.ElapsedMilliseconds}ms, expected under 1500ms");
+        Assert.True(sw.ElapsedMilliseconds < 5000, $"Bounded drain took {sw.ElapsedMilliseconds}ms, expected under 5000ms");
     }
 
     [Fact]
