@@ -98,6 +98,7 @@
                      SelectionUnit="FullRow"
                      HeadersVisibility="Column"
                      GridLinesVisibility="None"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      MinRowHeight="44">
             <ui:DataGrid.RowStyle>
                 <Style TargetType="{x:Type DataGridRow}" BasedOn="{StaticResource DefaultDataGridRowStyle}">
@@ -111,7 +112,7 @@
             </ui:DataGrid.RowStyle>
 
             <ui:DataGrid.Columns>
-                <DataGridTemplateColumn Header="Hash" Width="125" MinWidth="120">
+                <DataGridTemplateColumn Header="Hash" Width="1*" MinWidth="120">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -123,7 +124,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Packages" Width="*" MinWidth="120">
+                <DataGridTemplateColumn Header="Packages" Width="2*" MinWidth="130">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -135,7 +136,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Size" Width="78" MinWidth="74">
+                <DataGridTemplateColumn Header="Size" Width="88" MinWidth="88">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -145,7 +146,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Last Used" Width="122" MinWidth="118">
+                <DataGridTemplateColumn Header="Last Used" Width="1*" MinWidth="140">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -156,7 +157,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="State" Width="135" MinWidth="130">
+                <DataGridTemplateColumn Header="State" Width="1*" MinWidth="130">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
@@ -177,7 +178,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="165" MinWidth="165">
+                <DataGridTemplateColumn Header="" Width="180" MinWidth="180">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
