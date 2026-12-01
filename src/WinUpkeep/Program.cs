@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using WinUpkeep.Core.Services;
+using WinUpkeep.Ipc;
 
 namespace WinUpkeep;
 
@@ -15,10 +17,11 @@ public static class Program
         return RunGuiApplication();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static int RunElevatedWorker(string[] args)
     {
-        Console.Error.WriteLine($"Elevated worker mode is not available in this build (received {args.Length} argument(s)).");
-        return 1;
+        var handler = new ElevatedWorkerHandler(new WinGetExecutionService(new ProcessRunner()));
+        return handler.RunFromArgsAsync(args).GetAwaiter().GetResult();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

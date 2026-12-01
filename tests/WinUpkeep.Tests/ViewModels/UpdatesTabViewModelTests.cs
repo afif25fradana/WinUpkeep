@@ -678,6 +678,185 @@ public sealed class UpdatesTabViewModelTests
         Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task UpdateAllElevated_ForwardsLiveStatusProgressDuringBatchAndSettlesFinalResult()
+    {
+        UpdatesTabViewModel? vm = null;
+        PackageStatus? observedMidBatchStatus = null;
+        string? observedMidBatchError = null;
+
+        _elevated.BatchHandlerAsync = (packages, _, statusProgress, _) =>
+        {
+            Assert.NotNull(statusProgress);
+            statusProgress!.Report(("Git.Git", PackageStatus.Failed, "transient error"));
+            var row = vm!.Packages.Single(r => r.Id == "Git.Git");
+            observedMidBatchStatus = row.Status;
+            observedMidBatchError = row.ErrorMessage;
+
+            IReadOnlyDictionary<string, UpgradeResult> result = new Dictionary<string, UpgradeResult>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Git.Git"] = new UpgradeResult(PackageStatus.Success, 0)
+            };
+            return Task.FromResult(result);
+        };
+
+        vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Equal(PackageStatus.Failed, observedMidBatchStatus);
+        Assert.Equal("transient error", observedMidBatchError);
+
+        var settled = vm.Packages.Single();
+        Assert.Equal(PackageStatus.Success, settled.Status);
+        Assert.Null(settled.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_DuplicateWinGetIds_UpdatesAllMatchingRowsWithoutThrowing()
+    {
+        UpdatesTabViewModel? vm = null;
+        var midBatchStatuses = new List<PackageStatus>();
+
+        _elevated.BatchHandlerAsync = (_, _, statusProgress, _) =>
+        {
+            Assert.NotNull(statusProgress);
+            statusProgress!.Report(("git.git", PackageStatus.Installing, null));
+            statusProgress.Report(("unknown.id", PackageStatus.Failed, "ignored"));
+            midBatchStatuses.AddRange(vm!.Packages.Select(r => r.Status));
+
+            IReadOnlyDictionary<string, UpgradeResult> result = new Dictionary<string, UpgradeResult>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Git.Git"] = new UpgradeResult(PackageStatus.Success, 0)
+            };
+            return Task.FromResult(result);
+        };
+
+        vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git", name: "Git A"), TestData.WinGet("git.git", name: "Git B"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Equal([PackageStatus.Installing, PackageStatus.Installing], midBatchStatuses);
+        Assert.All(vm.Packages, row => Assert.Equal(PackageStatus.Success, row.Status));
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_QueuedStatusProgressAfterCompletion_DoesNotOverwriteFinalStatus()
+    {
+        var previousContext = SynchronizationContext.Current;
+        var queuedContext = new QueuedSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(queuedContext);
+        try
+        {
+            _elevated.BatchHandlerAsync = (_, _, statusProgress, _) =>
+            {
+                Assert.NotNull(statusProgress);
+                statusProgress!.Report(("Git.Git", PackageStatus.Installing, "stale-installing"));
+
+                IReadOnlyDictionary<string, UpgradeResult> result = new Dictionary<string, UpgradeResult>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Git.Git"] = new UpgradeResult(PackageStatus.Success, 0)
+                };
+                return Task.FromResult(result);
+            };
+
+            var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git"))
+            });
+
+            await vm.CheckUpdatesCommand.ExecuteAsync(null);
+            await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+            queuedContext.DrainPostedCallbacks();
+
+            var row = vm.Packages.Single();
+            Assert.Equal(PackageStatus.Success, row.Status);
+            Assert.Null(row.ErrorMessage);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_QueuedStatusProgressAfterThrow_DoesNotOverwriteFailureSettlement()
+    {
+        var previousContext = SynchronizationContext.Current;
+        var queuedContext = new QueuedSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(queuedContext);
+        try
+        {
+            _elevated.BatchHandlerAsync = (_, _, statusProgress, _) =>
+            {
+                Assert.NotNull(statusProgress);
+                statusProgress!.Report(("Git.Git", PackageStatus.Success, null));
+                return Task.FromException<IReadOnlyDictionary<string, UpgradeResult>>(new InvalidOperationException("pipe broke"));
+            };
+
+            var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git"))
+            });
+
+            await vm.CheckUpdatesCommand.ExecuteAsync(null);
+            await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+            queuedContext.DrainPostedCallbacks();
+
+            var row = vm.Packages.Single();
+            Assert.Equal(PackageStatus.Failed, row.Status);
+            Assert.Equal("pipe broke", row.ErrorMessage);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private sealed class QueuedSynchronizationContext : SynchronizationContext
+    {
+        private readonly Queue<(SendOrPostCallback Callback, object? State)> _posted = new();
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            lock (_posted)
+            {
+                _posted.Enqueue((d, state));
+            }
+        }
+
+        public override void Send(SendOrPostCallback d, object? state) => d(state);
+
+        public void DrainPostedCallbacks()
+        {
+            while (true)
+            {
+                (SendOrPostCallback Callback, object? State) item;
+                lock (_posted)
+                {
+                    if (_posted.Count == 0)
+                    {
+                        return;
+                    }
+
+                    item = _posted.Dequeue();
+                }
+
+                item.Callback(item.State);
+            }
+        }
+    }
+
     private sealed class TokenCapturingDiscoveryService(
         PackageSource source,
         Action<CancellationToken>? onDiscover = null) : IUpdateDiscoveryService

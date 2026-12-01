@@ -13,7 +13,16 @@ public sealed class FakeElevatedExecutionService : IElevatedExecutionService
     public Func<PackageItem, UpgradeResult?> Handler { get; set; } =
         _ => new UpgradeResult(PackageStatus.Success, 0);
 
-    public Task<IReadOnlyDictionary<string, UpgradeResult>> RunWinGetBatchElevatedAsync(
+    public Func<
+        IReadOnlyList<PackageItem>,
+        IProgress<OperationLogEvent>?,
+        IProgress<(string PackageId, PackageStatus Status, string? Error)>?,
+        CancellationToken,
+        Task<IReadOnlyDictionary<string, UpgradeResult>>>? BatchHandlerAsync { get; set; }
+
+    public IProgress<(string PackageId, PackageStatus Status, string? Error)>? LastStatusProgress { get; private set; }
+
+    public async Task<IReadOnlyDictionary<string, UpgradeResult>> RunWinGetBatchElevatedAsync(
         IReadOnlyList<PackageItem> packages,
         IProgress<OperationLogEvent>? progress = null,
         IProgress<(string PackageId, PackageStatus Status, string? Error)>? statusProgress = null,
@@ -23,6 +32,12 @@ public sealed class FakeElevatedExecutionService : IElevatedExecutionService
 
         CallCount++;
         Batches.Add(packages);
+        LastStatusProgress = statusProgress;
+
+        if (BatchHandlerAsync is not null)
+        {
+            return await BatchHandlerAsync(packages, progress, statusProgress, ct).ConfigureAwait(false);
+        }
 
         var results = new Dictionary<string, UpgradeResult>(StringComparer.OrdinalIgnoreCase);
         foreach (var package in packages)
@@ -34,6 +49,6 @@ public sealed class FakeElevatedExecutionService : IElevatedExecutionService
             }
         }
 
-        return Task.FromResult((IReadOnlyDictionary<string, UpgradeResult>)results);
+        return results;
     }
 }

@@ -183,14 +183,58 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         {
             if (winGetRows.Count > 0)
             {
+                var rowsById = new Dictionary<string, List<PackageItemViewModel>>(StringComparer.OrdinalIgnoreCase);
                 foreach (var row in winGetRows)
                 {
                     row.Status = PackageStatus.Installing;
+                    if (!rowsById.TryGetValue(row.Id, out var matchingRows))
+                    {
+                        matchingRows = [];
+                        rowsById[row.Id] = matchingRows;
+                    }
+
+                    matchingRows.Add(row);
                 }
 
-                var results = await _elevatedExecution
-                    .RunWinGetBatchElevatedAsync(winGetRows.Select(r => r.Model).ToList(), _log, null, ct)
-                    .ConfigureAwait(true);
+                var statusSync = new object();
+                bool batchCompleted = false;
+
+                void ApplyStatus((string PackageId, PackageStatus Status, string? Error) update)
+                {
+                    lock (statusSync)
+                    {
+                        if (batchCompleted || !rowsById.TryGetValue(update.PackageId, out var matchingRows))
+                        {
+                            return;
+                        }
+
+                        foreach (var row in matchingRows)
+                        {
+                            row.Status = update.Status;
+                            row.ErrorMessage = update.Error;
+                        }
+                    }
+                }
+
+                IProgress<(string PackageId, PackageStatus Status, string? Error)> statusProgress =
+                    SynchronizationContext.Current is not null
+                        ? new Progress<(string PackageId, PackageStatus Status, string? Error)>(ApplyStatus)
+                        : new ActionProgress<(string PackageId, PackageStatus Status, string? Error)>(ApplyStatus);
+
+                IReadOnlyDictionary<string, UpgradeResult> results;
+                try
+                {
+                    results = await _elevatedExecution
+                        .RunWinGetBatchElevatedAsync(winGetRows.Select(r => r.Model).ToList(), _log, statusProgress, ct)
+                        .ConfigureAwait(true);
+                }
+                finally
+                {
+                    lock (statusSync)
+                    {
+                        batchCompleted = true;
+                    }
+                }
 
                 foreach (var row in winGetRows)
                 {
@@ -484,5 +528,10 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         row.Status = PackageStatus.Failed;
         row.ErrorMessage = message;
         _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Id, message, IsError: true));
+    }
+
+    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
+    {
+        public void Report(T value) => action(value);
     }
 }

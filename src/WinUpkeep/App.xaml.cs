@@ -2,7 +2,7 @@ using System.Windows;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
-using WinUpkeep.Presentation.Services;
+using WinUpkeep.Ipc;
 using WinUpkeep.Presentation.ViewModels;
 using WinUpkeep.Presentation.Views;
 
@@ -35,7 +35,7 @@ public partial class App : Application
                 new WinGetExecutionService(processRunner),
                 new NpmExecutionService(processRunner)
             },
-            new UnavailableElevatedExecutionService(),
+            new PipeServer(),
             settingsRepository,
             log);
 
