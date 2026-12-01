@@ -199,4 +199,120 @@ public sealed class NpmOutdatedParserTests
         Assert.Equal("1.3.0", pkg.WantedVersion);
         Assert.Equal("1.3.0", pkg.AvailableVersion);
     }
+
+    [Theory]
+    [InlineData("lodash\n")]
+    [InlineData("@scope/pkg\n")]
+    public void IsValidPackageName_TrailingNewline_ReturnsFalse(string packageName)
+    {
+        Assert.False(NpmOutdatedParser.IsValidPackageName(packageName));
+    }
+
+    [Theory]
+    [InlineData("1.0.0\n")]
+    [InlineData("latest\n")]
+    public void IsValidVersion_TrailingNewline_ReturnsFalse(string version)
+    {
+        Assert.False(NpmOutdatedParser.IsValidVersion(version));
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("\"string\"")]
+    [InlineData("123")]
+    [InlineData("null")]
+    public void ParseOutdatedJson_NonObjectRootJson_ReturnsEmptyList(string json)
+    {
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 0);
+        Assert.Empty(packages);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_NonObjectPackageEntryOrMissingOrNonStringLatest_SkipsInvalidEntries()
+    {
+        const string json = """
+            {
+              "string-entry": "1.0.0",
+              "number-entry": 42,
+              "array-entry": [],
+              "missing-latest": {
+                "current": "1.0.0",
+                "wanted": "1.1.0"
+              },
+              "nonstring-latest": {
+                "current": "1.0.0",
+                "latest": 123
+              },
+              "valid-pkg": {
+                "current": "Unknown",
+                "wanted": "1.2.0",
+                "latest": "1.3.0"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+
+        var pkg = Assert.Single(packages);
+        Assert.Equal("valid-pkg", pkg.Id);
+        Assert.Equal("Unknown", pkg.InstalledVersion);
+        Assert.Equal("1.2.0", pkg.WantedVersion);
+        Assert.Equal("1.3.0", pkg.AvailableVersion);
+    }
+
+    [Fact]
+    public void ParseOutdatedJson_SemverPrereleaseAndBuildTags_ParsesCorrectly()
+    {
+        const string json = """
+            {
+              "pre-pkg": {
+                "current": "1.0.0-alpha.1",
+                "wanted": "1.0.0-rc.2",
+                "latest": "2.0.0+build.5"
+              }
+            }
+            """;
+
+        var packages = NpmOutdatedParser.ParseOutdatedJson(json, 1);
+
+        var pkg = Assert.Single(packages);
+        Assert.Equal("1.0.0-alpha.1", pkg.InstalledVersion);
+        Assert.Equal("1.0.0-rc.2", pkg.WantedVersion);
+        Assert.Equal("2.0.0+build.5", pkg.AvailableVersion);
+    }
+
+    [Theory]
+    [InlineData("lodash", true)]
+    [InlineData("@scope/pkg-name_1.0", true)]
+    [InlineData("a1", true)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("UpperCase", false)]
+    [InlineData(".leading-dot", false)]
+    [InlineData("_leading-underscore", false)]
+    [InlineData("@scope/", false)]
+    [InlineData("@scope/pkg/extra", false)]
+    public void IsValidPackageName_BoundaryCases_ValidateExpectedly(string? packageName, bool expected)
+    {
+        Assert.Equal(expected, NpmOutdatedParser.IsValidPackageName(packageName!));
+    }
+
+    [Theory]
+    [InlineData("latest", true)]
+    [InlineData("0.0.0", true)]
+    [InlineData("1.2.3-alpha.1", true)]
+    [InlineData("1.2.3+build.42", true)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("1.2", false)]
+    [InlineData("v1.0.0", false)]
+    [InlineData("1.2.3.4", false)]
+    [InlineData("1.0.0-", false)]
+    [InlineData("1.0.0+", false)]
+    public void IsValidVersion_BoundaryCases_ValidateExpectedly(string? version, bool expected)
+    {
+        Assert.Equal(expected, NpmOutdatedParser.IsValidVersion(version!));
+    }
 }

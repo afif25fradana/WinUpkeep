@@ -277,4 +277,105 @@ public sealed class WinGetExecutionServiceTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new WinGetExecutionService(fakeRunner, nonInteractiveTimeout: TimeSpan.FromSeconds(seconds)));
     }
+
+    [Fact]
+    public void IsValidPackageIdAndSourceName_TrailingNewline_ReturnFalse()
+    {
+        Assert.False(WinGetExecutionService.IsValidPackageId("Git.Git\n"));
+        Assert.False(WinGetExecutionService.IsValidSourceName("winget\n"));
+    }
+
+    [Fact]
+    public async Task UpgradePackageAsync_NullPackage_ThrowsArgumentNullException()
+    {
+        var service = new WinGetExecutionService(new FakeProcessRunner((_, _) => new ProcessResult(0, "", "")));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => service.UpgradePackageAsync(null!));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task UpgradePackageAsync_NullOrWhitespaceSourceName_OmitsSourceFlag(string? sourceName)
+    {
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, "", ""));
+        var service = new WinGetExecutionService(fakeRunner);
+
+        var result = await service.UpgradePackageAsync(CreatePackage(sourceName: sourceName));
+
+        Assert.Equal(PackageStatus.Success, result.Status);
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.DoesNotContain("--source", invocation.Arguments);
+    }
+
+    [Theory]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(InvalidOperationException))]
+    public async Task UpgradePackageAsync_LaunchExceptionTypes_ReturnsFailedAndLogsError(Type exType)
+    {
+        var fakeRunner = new FakeProcessRunner((_, _) =>
+            throw (Exception)Activator.CreateInstance(exType, "launch denied")!);
+        var service = new WinGetExecutionService(fakeRunner);
+        var logs = new CollectingProgress<OperationLogEvent>();
+
+        var result = await service.UpgradePackageAsync(CreatePackage(), progress: logs);
+
+        Assert.Equal(PackageStatus.Failed, result.Status);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.Contains("Failed to launch 'winget': launch denied", result.ErrorMessage);
+        Assert.Contains(logs.Items, e => e.IsError && e.PackageId == "Git.Git" && e.Message.Contains("launch denied"));
+    }
+
+    [Fact]
+    public async Task UpgradePackageAsync_StderrLines_StreamAsErrorOperationLogEvents()
+    {
+        var fakeRunner = new FakeProcessRunner((_, _) =>
+            new ProcessResult(1, "stdout line", "stderr line 1\nstderr line 2"));
+        var service = new WinGetExecutionService(fakeRunner);
+        var logs = new CollectingProgress<OperationLogEvent>();
+
+        var result = await service.UpgradePackageAsync(CreatePackage(), progress: logs);
+
+        Assert.Equal(PackageStatus.Failed, result.Status);
+        Assert.Contains(logs.Items, e => !e.IsError && e.Message == "stdout line" && e.PackageId == "Git.Git");
+        Assert.Contains(logs.Items, e => e.IsError && e.Message == "stderr line 1" && e.PackageId == "Git.Git");
+        Assert.Contains(logs.Items, e => e.IsError && e.Message == "stderr line 2" && e.PackageId == "Git.Git");
+    }
+
+    [Fact]
+    public void IsValidPackageId_BoundaryCases_ValidateExpectedly()
+    {
+        Assert.True(WinGetExecutionService.IsValidPackageId("A"));
+        Assert.True(WinGetExecutionService.IsValidPackageId("App+1_2-3.pkg"));
+        Assert.True(WinGetExecutionService.IsValidPackageId(new string('a', 128)));
+
+        Assert.False(WinGetExecutionService.IsValidPackageId(null));
+        Assert.False(WinGetExecutionService.IsValidPackageId(""));
+        Assert.False(WinGetExecutionService.IsValidPackageId("   "));
+        Assert.False(WinGetExecutionService.IsValidPackageId(new string('a', 129)));
+        Assert.False(WinGetExecutionService.IsValidPackageId("-leading"));
+        Assert.False(WinGetExecutionService.IsValidPackageId(".leading"));
+        Assert.False(WinGetExecutionService.IsValidPackageId("Truncated…"));
+        Assert.False(WinGetExecutionService.IsValidPackageId("Truncated..."));
+        Assert.False(WinGetExecutionService.IsValidPackageId("bad/id"));
+    }
+
+    [Fact]
+    public void IsValidSourceName_BoundaryCases_ValidateExpectedly()
+    {
+        Assert.True(WinGetExecutionService.IsValidSourceName("a"));
+        Assert.True(WinGetExecutionService.IsValidSourceName("ms-store_1.0"));
+        Assert.True(WinGetExecutionService.IsValidSourceName(new string('s', 64)));
+
+        Assert.False(WinGetExecutionService.IsValidSourceName(null));
+        Assert.False(WinGetExecutionService.IsValidSourceName(""));
+        Assert.False(WinGetExecutionService.IsValidSourceName("   "));
+        Assert.False(WinGetExecutionService.IsValidSourceName(new string('s', 65)));
+        Assert.False(WinGetExecutionService.IsValidSourceName("-bad"));
+        Assert.False(WinGetExecutionService.IsValidSourceName(".bad"));
+        Assert.False(WinGetExecutionService.IsValidSourceName("bad+plus"));
+        Assert.False(WinGetExecutionService.IsValidSourceName("bad space"));
+    }
 }

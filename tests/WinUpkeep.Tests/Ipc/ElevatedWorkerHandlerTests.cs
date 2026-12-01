@@ -644,4 +644,332 @@ public sealed class ElevatedWorkerHandlerTests
             return new UpgradeResult(PackageStatus.Success, 0);
         }
     }
+
+    [Fact]
+    public async Task RunAsync_PipeBreaksWhileSendingBatchResult_DoesNotWriteFatalLogAndExitsZero()
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_BatchResultPipeBreak_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var serverToWorker = new System.IO.Pipelines.Pipe();
+            var workerToServer = new System.IO.Pipelines.Pipe();
+
+            var batchResultWriteEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowBatchResultWriteToFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var readFaultGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var server = new NdjsonPipeChannel(
+                workerToServer.Reader.AsStream(),
+                serverToWorker.Writer.AsStream(),
+                leaveOpen: false);
+
+            var workerReadStream = new FaultingAfterMessageReadStream(
+                serverToWorker.Reader.AsStream(),
+                readFaultGate.Task);
+            var workerWriteStream = new InterceptingBatchResultWriteStream(
+                workerToServer.Writer.AsStream(),
+                batchResultWriteEntered,
+                allowBatchResultWriteToFinish.Task);
+
+            await using var worker = new NdjsonPipeChannel(workerReadStream, workerWriteStream, leaveOpen: false);
+
+            var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, "OK", ""));
+            var handler = new ElevatedWorkerHandler(new WinGetExecutionService(fakeRunner), fatalLogPath);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workerTask = handler.RunAsync(worker, TestToken, cts.Token);
+
+            Assert.IsType<AuthMessage>(await server.ReadAsync(cts.Token));
+            await server.WriteAsync(new RunBatchMessage([
+                new BatchPackageTarget("Git.Git", "Git", "1.0", "2.0", "winget")
+            ]), cts.Token);
+
+            await batchResultWriteEntered.Task.WaitAsync(cts.Token);
+            readFaultGate.TrySetResult();
+            await Task.Delay(50, cts.Token);
+            allowBatchResultWriteToFinish.TrySetResult();
+
+            var exitCode = await workerTask.WaitAsync(cts.Token);
+            Assert.Equal(0, exitCode);
+            Assert.False(File.Exists(fatalLogPath));
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    private sealed class InterceptingBatchResultWriteStream(
+        Stream inner,
+        TaskCompletionSource batchResultWriteEntered,
+        Task allowFinish) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var text = System.Text.Encoding.UTF8.GetString(buffer.Span);
+            if (text.Contains("\"batchResult\"", StringComparison.Ordinal))
+            {
+                batchResultWriteEntered.TrySetResult();
+                await allowFinish.WaitAsync(cancellationToken);
+            }
+
+            await inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class FaultingAfterMessageReadStream(Stream inner, Task faultGate) : Stream
+    {
+        private int _reads;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_reads == 0)
+            {
+                _reads++;
+                return await inner.ReadAsync(buffer, cancellationToken);
+            }
+
+            await faultGate.WaitAsync(cancellationToken);
+            throw new IOException("Simulated pipe disconnect after BatchResult");
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteBatchAsync_ExceptionContainingAuthToken_RedactsTokenInFatalLog()
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_ExecBatchRedact_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var serverToWorker = new System.IO.Pipelines.Pipe();
+            var workerToServer = new System.IO.Pipelines.Pipe();
+
+            await using var server = new NdjsonPipeChannel(
+                workerToServer.Reader.AsStream(),
+                serverToWorker.Writer.AsStream(),
+                leaveOpen: false);
+
+            var workerWriteStream = new ThrowOnBatchResultWriteStream(
+                workerToServer.Writer.AsStream(),
+                $"Write failed for token {TestToken}");
+
+            await using var worker = new NdjsonPipeChannel(
+                serverToWorker.Reader.AsStream(),
+                workerWriteStream,
+                leaveOpen: false);
+
+            var fakeService = new FakePackageExecutionService(PackageSource.WinGet);
+            var handler = new ElevatedWorkerHandler(fakeService, fatalLogPath);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workerTask = handler.RunAsync(worker, TestToken, cts.Token);
+
+            Assert.IsType<AuthMessage>(await server.ReadAsync(cts.Token));
+            await server.WriteAsync(new RunBatchMessage([
+                new BatchPackageTarget("Git.Git", "Git", "1.0", "2.0", "winget")
+            ]), cts.Token);
+
+            var exitCode = await workerTask.WaitAsync(cts.Token);
+            Assert.Equal(1, exitCode);
+            Assert.True(File.Exists(fatalLogPath));
+
+            var logText = await File.ReadAllTextAsync(fatalLogPath, cts.Token);
+            Assert.Contains("Elevated batch execution aborted", logText, StringComparison.Ordinal);
+            Assert.Contains("<REDACTED>", logText, StringComparison.Ordinal);
+            Assert.DoesNotContain(TestToken, logText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("short")]
+    [InlineData("invalid token with spaces 0000000000")]
+    public async Task RunAsync_InvalidAuthToken_WritesFatalLogAndReturnsOne(string invalidToken)
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_InvalidToken_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var (_, worker, _, _) = CreateDuplexRig();
+            await using var _ = worker;
+
+            var fakeService = new FakePackageExecutionService(PackageSource.WinGet);
+            var handler = new ElevatedWorkerHandler(fakeService, fatalLogPath);
+
+            var exitCode = await handler.RunAsync(worker, invalidToken);
+
+            Assert.Equal(1, exitCode);
+            Assert.Empty(fakeService.Invocations);
+            Assert.True(File.Exists(fatalLogPath));
+            var logText = await File.ReadAllTextAsync(fatalLogPath);
+            Assert.Contains("Invalid IPC authentication token.", logText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RunAsync_UnexpectedNonNullHandshakeMessage_WritesFatalLogAndReturnsOne()
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_UnexpectedHandshake_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var (server, worker, _, _) = CreateDuplexRig();
+            await using var _ = server;
+            await using var __ = worker;
+
+            var fakeService = new FakePackageExecutionService(PackageSource.WinGet);
+            var handler = new ElevatedWorkerHandler(fakeService, fatalLogPath);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var workerTask = handler.RunAsync(worker, TestToken, cts.Token);
+
+            Assert.IsType<AuthMessage>(await server.ReadAsync(cts.Token));
+            await server.WriteAsync(new LogEventMessage(DateTime.UtcNow, "Git.Git", "unexpected"), cts.Token);
+
+            Assert.Equal(1, await workerTask);
+            Assert.Empty(fakeService.Invocations);
+            Assert.True(File.Exists(fatalLogPath));
+            var logText = await File.ReadAllTextAsync(fatalLogPath, cts.Token);
+            Assert.Contains("unexpected message type 'LogEventMessage'", logText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RunAsync_MidBatchCancelWithDuplicateRemainingIds_SkipsDuplicateInCancelledSettlement()
+    {
+        var (server, worker, _, _) = CreateDuplexRig();
+        await using var _ = server;
+        await using var __ = worker;
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingService = new BlockingExecutionService(started);
+        var handler = new ElevatedWorkerHandler(blockingService);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var workerTask = handler.RunAsync(worker, TestToken, cts.Token);
+
+        Assert.IsType<AuthMessage>(await server.ReadAsync(cts.Token));
+        await server.WriteAsync(new RunBatchMessage([
+            new BatchPackageTarget("First.Pkg", "First", "1.0", "2.0", "winget"),
+            new BatchPackageTarget("Second.Pkg", "Second", "1.0", "2.0", "winget"),
+            new BatchPackageTarget("second.pkg", "Second Dup", "1.0", "2.0", "winget")
+        ]), cts.Token);
+
+        await started.Task.WaitAsync(cts.Token);
+        await server.WriteAsync(new CancelRequestMessage(), cts.Token);
+
+        var messages = await DrainUntilBatchResultAsync(server, cts.Token);
+        Assert.Equal(0, await workerTask);
+
+        var secondCancelledStatuses = messages
+            .OfType<StatusUpdateMessage>()
+            .Where(s => string.Equals(s.PackageId, "Second.Pkg", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var singleSecond = Assert.Single(secondCancelledStatuses);
+        Assert.Equal("Second.Pkg", singleSecond.PackageId);
+        Assert.Equal(PackageStatus.Cancelled, singleSecond.Status);
+
+        var batchResult = Assert.IsType<BatchResultMessage>(messages.Last());
+        Assert.True(batchResult.WasCancelled);
+        Assert.Equal(2, batchResult.Results.Count);
+    }
+
+    [Theory]
+    [InlineData("Missing value for --pipe-name.", "--elevated-worker", "--pipe-name")]
+    [InlineData("Missing value for --auth-token.", "--elevated-worker", "--pipe-name", "WinUpkeep-0123456789abcdef0123456789abcdef", "--auth-token")]
+    [InlineData("Unrecognized worker argument at index 1.", "--elevated-worker", "--unknown-flag", "value")]
+    public async Task RunFromArgsAsync_MissingValueOrUnknownFlag_ReturnsOneAndLogsParseError(string expectedError, params string[] args)
+    {
+        var fatalLogPath = Path.Combine(Path.GetTempPath(), "WinUpkeep_ArgParse_" + Guid.NewGuid().ToString("N") + ".log");
+        try
+        {
+            var handler = new ElevatedWorkerHandler(new FakePackageExecutionService(PackageSource.WinGet), fatalLogPath);
+            var exitCode = await handler.RunFromArgsAsync(args);
+
+            Assert.Equal(1, exitCode);
+            Assert.True(File.Exists(fatalLogPath));
+            var logText = await File.ReadAllTextAsync(fatalLogPath);
+            Assert.Contains(expectedError, logText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { if (File.Exists(fatalLogPath)) File.Delete(fatalLogPath); } catch { }
+        }
+    }
+
+    private sealed class ThrowOnBatchResultWriteStream(Stream inner, string exceptionMessage) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var text = System.Text.Encoding.UTF8.GetString(buffer.Span);
+            if (text.Contains("\"batchResult\"", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(exceptionMessage);
+            }
+
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
 }

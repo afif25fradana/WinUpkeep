@@ -266,4 +266,86 @@ public sealed class NpxCacheTabViewModelTests
         Assert.Contains("protected", dialog.LastMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("typescript@5.0.0", dialog.LastMessage, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task ScanAndPrune_WhenServiceThrows_LogsErrorAndClearsIsBusy()
+    {
+        var throwingService = new ThrowingNpxCacheService();
+        var vm = new NpxCacheTabViewModel(throwingService, _settings, _log);
+
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("Cache scan failed: scan boom"));
+
+        await vm.PruneCommand.ExecuteAsync(null);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("Prune failed: prune boom"));
+    }
+
+    [Fact]
+    public async Task DeleteItem_NullRowEmptyEntryConfirmationAndException_HandlesAllPaths()
+    {
+        var dialog = new FakeDialogService(result: false);
+        var vm = CreateVm(dialog);
+
+        await vm.DeleteItemCommand.ExecuteAsync(null);
+        Assert.Empty(_cache.DeletedHashes);
+        Assert.Equal(0, dialog.CallCount);
+        Assert.False(vm.IsBusy);
+
+        _cache.ScanResults.Add(TestData.Npx("empty1", 512, isEmptyOrInvalid: true));
+        await vm.ScanCommand.ExecuteAsync(null);
+        var emptyRow = vm.Items.Single();
+
+        await vm.DeleteItemCommand.ExecuteAsync(emptyRow);
+        Assert.Equal(1, dialog.CallCount);
+        Assert.Equal("Delete empty cache entry 'empty1' (512 B)?", dialog.LastMessage);
+        Assert.Single(vm.Items);
+
+        var throwingVm = new NpxCacheTabViewModel(new ThrowingNpxCacheService(), _settings, _log);
+        await throwingVm.DeleteItemCommand.ExecuteAsync(emptyRow);
+        Assert.False(throwingVm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("Delete failed: delete boom"));
+    }
+
+    [Fact]
+    public async Task ToggleProtected_NullRow_IsNoOp()
+    {
+        var vm = CreateVm();
+        await vm.ToggleProtectedCommand.ExecuteAsync(null);
+
+        Assert.Equal(0, _settings.SaveCount);
+        Assert.Empty(_log.Items);
+    }
+
+    [Fact]
+    public void NpxCacheItemViewModel_FormatSizeGbAndPackagesDisplay_FormatsCorrectly()
+    {
+        Assert.Equal("1.0 GB", NpxCacheItemViewModel.FormatSize(1024L * 1024 * 1024));
+        Assert.Equal("2.5 GB", NpxCacheItemViewModel.FormatSize((long)(2.5 * 1024 * 1024 * 1024)));
+
+        var emptyItem = new NpxCacheItemViewModel(TestData.Npx("empty"));
+        Assert.Equal("(no packages)", emptyItem.PackagesDisplay);
+
+        var populatedItem = new NpxCacheItemViewModel(TestData.Npx("pkg", 1024, false, "cowsay@1.0.0", "tsx@4.0.0"));
+        Assert.Equal("cowsay@1.0.0, tsx@4.0.0", populatedItem.PackagesDisplay);
+    }
+
+    private sealed class ThrowingNpxCacheService : INpxCacheService
+    {
+        public Task<IReadOnlyList<NpxCacheItem>> ScanCacheAsync(CancellationToken ct = default) =>
+            throw new InvalidOperationException("scan boom");
+
+        public Task<NpxPruneResult> PruneOrphanedAsync(
+            IReadOnlySet<string>? protectedHashes = null,
+            IProgress<OperationLogEvent>? progress = null,
+            CancellationToken ct = default) =>
+            throw new InvalidOperationException("prune boom");
+
+        public Task<NpxDeleteStatus> DeleteItemAsync(
+            string hash,
+            IProgress<OperationLogEvent>? progress = null,
+            CancellationToken ct = default) =>
+            throw new InvalidOperationException("delete boom");
+    }
 }

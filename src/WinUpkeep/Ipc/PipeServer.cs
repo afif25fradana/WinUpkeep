@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -155,7 +156,8 @@ public sealed class PipeServer : IElevatedExecutionService
     internal static ProcessStartInfo CreateWorkerStartInfo(
         string executablePath,
         string pipeName,
-        string authToken)
+        string authToken,
+        string? entryAssemblyPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
@@ -169,6 +171,18 @@ public sealed class PipeServer : IElevatedExecutionService
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden
         };
+
+        if (string.Equals(Path.GetFileNameWithoutExtension(executablePath), "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            string? appDll = entryAssemblyPath ?? Assembly.GetEntryAssembly()?.Location;
+            if (string.IsNullOrWhiteSpace(appDll))
+            {
+                throw new InvalidOperationException("Cannot launch elevated worker via dotnet host without an entry assembly path.");
+            }
+
+            psi.ArgumentList.Add(appDll);
+        }
+
         psi.ArgumentList.Add("--elevated-worker");
         psi.ArgumentList.Add("--pipe-name");
         psi.ArgumentList.Add(pipeName);

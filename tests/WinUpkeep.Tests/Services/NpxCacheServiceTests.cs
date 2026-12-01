@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
@@ -591,12 +593,14 @@ public sealed class NpxCacheServiceTests : IDisposable
             {
                 File.CreateSymbolicLink(linkPath, externalFile);
             }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
-                return;
-            }
-            catch (IOException)
-            {
+                if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw;
+                }
+
                 return;
             }
 
@@ -631,4 +635,324 @@ public sealed class NpxCacheServiceTests : IDisposable
             Assert.Contains("lockedOrphan", result.LockedHashes);
         }
     }
+
+    [Fact]
+    public void ComputeDirectorySizeSafe_WhenCancelled_ThrowsOperationCanceledException()
+    {
+        var subDir = Path.Combine(_tempCacheRoot, "cancelScan");
+        Directory.CreateDirectory(subDir);
+        File.WriteAllBytes(Path.Combine(subDir, "data.bin"), new byte[32]);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() =>
+            NpxCacheService.ComputeDirectorySizeSafe(new DirectoryInfo(_tempCacheRoot), cts.Token));
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_SecondCall_UsesCachedRootWithoutInvokingProcessRunner()
+    {
+        var cachePath = Path.Combine(_tempCacheRoot, "cachedNpmRoot");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, cachePath, ""));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var first = await service.GetResolvedRootAsync();
+        var second = await service.GetResolvedRootAsync();
+
+        Assert.Equal(Path.Combine(cachePath, "_npx"), first);
+        Assert.Equal(first, second);
+        Assert.Single(fakeRunner.Invocations);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_NonZeroExitCode_ReturnsDefaultFallback()
+    {
+        var cachePath = Path.Combine(_tempCacheRoot, "nonZeroRoot");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(1, cachePath, "npm error"));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(GetExpectedDefaultFallback(), resolved);
+        Assert.Single(fakeRunner.Invocations);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_TimedOutResult_ReturnsDefaultFallback()
+    {
+        var cachePath = Path.Combine(_tempCacheRoot, "timedOutRoot");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, cachePath, "", TimedOut: true));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(GetExpectedDefaultFallback(), resolved);
+        Assert.Single(fakeRunner.Invocations);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   \r\n  ")]
+    public async Task GetResolvedRootAsync_EmptyOrWhitespaceStdout_ReturnsDefaultFallback(string stdout)
+    {
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, stdout, ""));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(GetExpectedDefaultFallback(), resolved);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_NonExistentStdoutDirectory_ReturnsDefaultFallback()
+    {
+        var missingPath = Path.Combine(_tempCacheRoot, "does-not-exist");
+        var fakeRunner = new FakeProcessRunner((_, _) => new ProcessResult(0, missingPath, ""));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(GetExpectedDefaultFallback(), resolved);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_MultiLineStdout_UsesFirstNonEmptyLine()
+    {
+        var cachePath = Path.Combine(_tempCacheRoot, "multiLineRoot");
+        Directory.CreateDirectory(cachePath);
+
+        var fakeRunner = new FakeProcessRunner((_, _) =>
+            new ProcessResult(0, $"\r\n{cachePath}\r\nwarning: extra output\n", ""));
+        var service = new NpxCacheService(
+            processRunner: fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+
+        var resolved = await service.GetResolvedRootAsync();
+
+        Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
+    }
+
+    [Fact]
+    public async Task GetResolvedRootAsync_WhenNodeExeThrowsFileNotFoundException_FallsBackToCmdAndDefault()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
+
+        var cachePath = Path.Combine(_tempCacheRoot, "fnfFallback");
+        Directory.CreateDirectory(cachePath);
+
+        var fallbackRunner = new FakeProcessRunner((file, _) =>
+        {
+            if (file == "C:\\missing\\node.exe")
+            {
+                throw new FileNotFoundException("node.exe missing");
+            }
+
+            return new ProcessResult(0, cachePath, "");
+        });
+
+        var serviceWithCmd = new NpxCacheService(
+            processRunner: fallbackRunner,
+            nodeResolver: () => ("C:\\missing\\node.exe", "C:\\missing\\npm-cli.js"));
+
+        Assert.Equal(Path.Combine(cachePath, "_npx"), await serviceWithCmd.GetResolvedRootAsync());
+        Assert.Equal(2, fallbackRunner.Invocations.Count);
+
+        var allFailRunner = new FakeProcessRunner((_, _) => throw new FileNotFoundException("missing"));
+        var serviceAllFail = new NpxCacheService(
+            processRunner: allFailRunner,
+            nodeResolver: () => ("C:\\missing\\node.exe", "C:\\missing\\npm-cli.js"));
+
+        Assert.Equal(GetExpectedDefaultFallback(), await serviceAllFail.GetResolvedRootAsync());
+        Assert.Equal(2, allFailRunner.Invocations.Count);
+    }
+
+    [Fact]
+    public async Task ScanCacheAsync_WhenRootDoesNotExist_ReturnsEmptyList()
+    {
+        var missingRoot = Path.Combine(_tempCacheRoot, "missingRoot");
+        var service = new NpxCacheService(cacheRootOverride: missingRoot);
+
+        var items = await service.ScanCacheAsync();
+
+        Assert.Empty(items);
+    }
+
+    [Fact]
+    public async Task ScanCacheAsync_MissingPackageJson_FlagsIsEmptyOrInvalidTrue()
+    {
+        var hashDir = Path.Combine(_tempCacheRoot, "noPackageJsonHash");
+        Directory.CreateDirectory(hashDir);
+        await File.WriteAllBytesAsync(Path.Combine(hashDir, "stray.bin"), new byte[48]);
+
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+        var items = await service.ScanCacheAsync();
+
+        var item = Assert.Single(items);
+        Assert.Equal("noPackageJsonHash", item.Hash);
+        Assert.True(item.IsEmptyOrInvalid);
+        Assert.Empty(item.Packages);
+        Assert.True(item.TotalSizeBytes >= 48);
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_TargetIsReparsePoint_RefusesToDeleteAndPreservesTarget()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
+
+        var externalTarget = Path.Combine(Path.GetTempPath(), "WinUpkeep_TargetJunc_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(externalTarget);
+        var sentinel = Path.Combine(externalTarget, "keep.txt");
+        await File.WriteAllTextAsync(sentinel, "safe");
+
+        var junctionPath = Path.Combine(_tempCacheRoot, "reparseHash");
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = $"/d /c mklink /J \"{junctionPath}\" \"{externalTarget}\"",
+            CreateNoWindow = true,
+            UseShellExecute = false
+        });
+        process?.WaitForExit();
+
+        var junctionInfo = new DirectoryInfo(junctionPath);
+        if (!junctionInfo.Exists || !junctionInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            Assert.Fail($"Could not create an NTFS directory junction at '{junctionPath}'.");
+        }
+
+        try
+        {
+            var log = new CollectingProgress<OperationLogEvent>();
+            var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+
+            var status = await service.DeleteItemAsync("reparseHash", log);
+
+            Assert.Equal(NpxDeleteStatus.Failed, status);
+            Assert.True(Directory.Exists(junctionPath));
+            Assert.True(File.Exists(sentinel));
+            Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { if (Directory.Exists(junctionPath)) Directory.Delete(junctionPath, recursive: false); } catch { }
+            try { if (Directory.Exists(externalTarget)) Directory.Delete(externalTarget, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_InvalidFileNameChars_RejectsAndReportsError()
+    {
+        var invalidHash = "bad*hash";
+        var log = new CollectingProgress<OperationLogEvent>();
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+
+        var status = await service.DeleteItemAsync(invalidHash, log);
+
+        Assert.Equal(NpxDeleteStatus.Failed, status);
+        var entry = Assert.Single(log.Items);
+        Assert.True(entry.IsError);
+        Assert.Equal(invalidHash, entry.PackageId);
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_UnauthorizedAccessOnDirectory_ReturnsLockedInUse()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return;
+        }
+
+        // Use .deleting so staging rename is skipped and the directory stays at a fixed path for ACL cleanup.
+        var hashDir = Path.Combine(_tempCacheRoot, "aclDenied.deleting");
+        Directory.CreateDirectory(hashDir);
+        var innerFile = Path.Combine(hashDir, "data.txt");
+        await File.WriteAllTextAsync(innerFile, "data");
+
+        var currentUser = WindowsIdentity.GetCurrent().User!;
+        var denyDeleteChild = new FileSystemAccessRule(currentUser, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Deny);
+        var denyDeleteFile = new FileSystemAccessRule(currentUser, FileSystemRights.Delete, AccessControlType.Deny);
+
+        var dirInfo = new DirectoryInfo(hashDir);
+        var dirSecurity = dirInfo.GetAccessControl();
+        dirSecurity.AddAccessRule(denyDeleteChild);
+        dirInfo.SetAccessControl(dirSecurity);
+
+        var fileInfo = new FileInfo(innerFile);
+        var fileSecurity = fileInfo.GetAccessControl();
+        fileSecurity.AddAccessRule(denyDeleteFile);
+        fileInfo.SetAccessControl(fileSecurity);
+
+        try
+        {
+            var log = new CollectingProgress<OperationLogEvent>();
+            var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+
+            var status = await service.DeleteItemAsync("aclDenied.deleting", log);
+
+            Assert.Equal(NpxDeleteStatus.LockedInUse, status);
+            Assert.True(Directory.Exists(hashDir));
+            Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("Access denied", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (File.Exists(innerFile))
+            {
+                var restoreFile = fileInfo.GetAccessControl();
+                restoreFile.RemoveAccessRule(denyDeleteFile);
+                fileInfo.SetAccessControl(restoreFile);
+            }
+
+            if (Directory.Exists(hashDir))
+            {
+                var restoreDir = dirInfo.GetAccessControl();
+                restoreDir.RemoveAccessRule(denyDeleteChild);
+                dirInfo.SetAccessControl(restoreDir);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DeleteItemAsync_RootTargetHasReadOnlyAndHiddenAttributes_StripsAttributesAndDeletes()
+    {
+        var hashDir = Path.Combine(_tempCacheRoot, "rootAttrsTarget");
+        Directory.CreateDirectory(hashDir);
+        await File.WriteAllTextAsync(Path.Combine(hashDir, "file.txt"), "data");
+
+        File.SetAttributes(hashDir, FileAttributes.Directory | FileAttributes.ReadOnly | FileAttributes.Hidden);
+
+        var service = new NpxCacheService(cacheRootOverride: _tempCacheRoot);
+        var status = await service.DeleteItemAsync("rootAttrsTarget");
+
+        Assert.Equal(NpxDeleteStatus.Deleted, status);
+        Assert.False(Directory.Exists(hashDir));
+    }
+
+    private static string GetExpectedDefaultFallback() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "npm-cache",
+            "_npx");
 }

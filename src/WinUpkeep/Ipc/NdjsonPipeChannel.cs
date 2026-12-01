@@ -16,7 +16,7 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
 
     private int _readOffset;
     private int _readLength;
-    private bool _disposed;
+    private int _disposed;
 
     public NdjsonPipeChannel(Stream stream, bool leaveOpen = false)
         : this(stream, stream, leaveOpen)
@@ -33,7 +33,7 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
     public async ValueTask WriteAsync(IpcMessage message, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         PipeContracts.Validate(message);
 
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes<IpcMessage>(message, PipeContracts.SerializerOptions);
@@ -47,6 +47,8 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
         byte[]? rented = null;
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
             int frameLen = payload.Length + 1;
             rented = ArrayPool<byte>.Shared.Rent(frameLen);
             payload.CopyTo(rented, 0);
@@ -68,7 +70,7 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
 
     public async ValueTask<IpcMessage?> ReadAsync(CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         MemoryStream? overflow = null;
         try
@@ -192,13 +194,10 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-
-        _disposed = true;
-        _writeLock.Dispose();
 
         if (!_leaveOpen)
         {
@@ -207,6 +206,11 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
             {
                 await _writeStream.DisposeAsync().ConfigureAwait(false);
             }
+        }
+
+        if (await _writeLock.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+        {
+            _writeLock.Dispose();
         }
     }
 }

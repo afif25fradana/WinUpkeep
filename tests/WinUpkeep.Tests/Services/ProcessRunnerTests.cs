@@ -1,7 +1,9 @@
 namespace WinUpkeep.Tests.Services;
 
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using WinUpkeep.Core.Services;
 using Xunit;
 
@@ -86,6 +88,7 @@ public sealed class ProcessRunnerTests
         sw.Stop();
 
         Assert.Equal(0, result.ExitCode);
+        Assert.Contains("Output drain timed out after 500ms", result.StandardError);
         Assert.True(sw.ElapsedMilliseconds < 1500, $"Bounded drain took {sw.ElapsedMilliseconds}ms, expected under 1500ms");
     }
 
@@ -97,5 +100,122 @@ public sealed class ProcessRunnerTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-2)]
+    [InlineData(4294967295)]
+    public async Task RunAsync_InvalidTimeout_ThrowsArgumentOutOfRangeBeforeStartingProcess(double timeoutMs)
+    {
+        var runner = new ProcessRunner();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            runner.RunAsync(
+                "nonexistent-binary-must-not-start.exe",
+                Array.Empty<string>(),
+                timeout: TimeSpan.FromMilliseconds(timeoutMs)));
+    }
+
+    [Fact]
+    public async Task RunAsync_InfiniteTimeout_Succeeds()
+    {
+        var runner = new ProcessRunner();
+        var result = await runner.RunAsync(
+            "cmd.exe",
+            new[] { "/c", "exit 0" },
+            timeout: Timeout.InfiniteTimeSpan);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
+    }
+
+    [Fact]
+    public async Task RunAsync_EnvironmentVariablesAndWorkingDirectory_ForwardsToChildProcess()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "WinUpkeep_ProcDir_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var runner = new ProcessRunner();
+            var env = new Dictionary<string, string>
+            {
+                ["WINUPKEEP_TEST_ENV"] = "forwarded_value_99"
+            };
+
+            var result = await runner.RunAsync(
+                "cmd.exe",
+                new[] { "/c", "echo %WINUPKEEP_TEST_ENV%&&cd" },
+                environmentVariables: env,
+                workingDirectory: tempDir);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("forwarded_value_99", result.StandardOutput);
+            Assert.Contains(tempDir, result.StandardOutput, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RunAsync_StandardErrorStreamingAndCapture_CapturesAndReportsLines()
+    {
+        var runner = new ProcessRunner();
+        var stderrLines = new ConcurrentQueue<string>();
+        var stderrProgress = new SyncProgress<string>(line => stderrLines.Enqueue(line));
+
+        var result = await runner.RunAsync(
+            "cmd.exe",
+            new[] { "/c", "echo err1>&2&echo err2>&2" },
+            standardError: stderrProgress);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("err1", result.StandardError);
+        Assert.Contains("err2", result.StandardError);
+        Assert.Contains("err1", stderrLines);
+        Assert.Contains("err2", stderrLines);
+    }
+
+    [Fact]
+    public async Task RunAsync_NonZeroExitCode_ReturnsActualExitCode()
+    {
+        var runner = new ProcessRunner();
+        var result = await runner.RunAsync("cmd.exe", new[] { "/c", "exit 42" });
+
+        Assert.Equal(42, result.ExitCode);
+        Assert.False(result.TimedOut);
+    }
+
+    [Fact]
+    public async Task RunAsync_MissingBinary_ThrowsWin32Exception()
+    {
+        var runner = new ProcessRunner();
+
+        await Assert.ThrowsAsync<Win32Exception>(() =>
+            runner.RunAsync("winupkeep-missing-binary-does-not-exist.exe", Array.Empty<string>()));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task RunAsync_NullOrWhitespaceFileName_ThrowsArgumentException(string? fileName)
+    {
+        var runner = new ProcessRunner();
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            runner.RunAsync(fileName!, Array.Empty<string>()));
+    }
+
+    [Fact]
+    public async Task RunAsync_NullArguments_ThrowsArgumentNullException()
+    {
+        var runner = new ProcessRunner();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            runner.RunAsync("cmd.exe", null!));
     }
 }

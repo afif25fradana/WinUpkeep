@@ -110,7 +110,7 @@ public sealed class NpxCacheService : INpxCacheService
                 // Crash recovery: directories left over from interrupted deletions
                 if (dir.Name.EndsWith(".deleting", StringComparison.OrdinalIgnoreCase))
                 {
-                    long interruptedSize = ComputeDirectorySizeSafe(dir);
+                    long interruptedSize = ComputeDirectorySizeSafe(dir, ct);
                     items.Add(new NpxCacheItem(
                         Hash: dir.Name,
                         DirectoryPath: dir.FullName,
@@ -185,7 +185,7 @@ public sealed class NpxCacheService : INpxCacheService
                     }
                 }
 
-                long totalSize = ComputeDirectorySizeSafe(dir);
+                long totalSize = ComputeDirectorySizeSafe(dir, ct);
 
                 items.Add(new NpxCacheItem(
                     Hash: dir.Name,
@@ -358,7 +358,7 @@ public sealed class NpxCacheService : INpxCacheService
         return new NpxPruneResult(prunedCount, lockedHashes);
     }
 
-    private static long ComputeDirectorySizeSafe(DirectoryInfo root)
+    internal static long ComputeDirectorySizeSafe(DirectoryInfo root, CancellationToken ct = default)
     {
         long total = 0;
         var stack = new Stack<DirectoryInfo>();
@@ -366,29 +366,32 @@ public sealed class NpxCacheService : INpxCacheService
 
         while (stack.Count > 0)
         {
+            ct.ThrowIfCancellationRequested();
             var current = stack.Pop();
             try
             {
                 foreach (var file in current.EnumerateFiles())
                 {
+                    ct.ThrowIfCancellationRequested();
                     try
                     {
                         total += file.Length;
                     }
-                    catch
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
                     {
                     }
                 }
 
                 foreach (var subDir in current.EnumerateDirectories())
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (!subDir.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     {
                         stack.Push(subDir);
                     }
                 }
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
             }
         }

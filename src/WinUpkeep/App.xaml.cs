@@ -58,15 +58,20 @@ public partial class App : Application
         };
         contentDialogService.SetDialogHost(mainWindow.RootContentDialog);
 
-        _startupCts = new CancellationTokenSource();
-        mainWindow.Closed += (_, _) => CancelAndDisposeStartupCts();
+        var startupCts = new CancellationTokenSource();
+        _startupCts = startupCts;
+        mainWindow.Closed += (_, _) =>
+        {
+            CancelStartupCts();
+            updates.CancelActiveOperation();
+        };
 
         MainWindow = mainWindow;
         mainWindow.Show();
 
         // Deliberately not awaited: the window shows first and discovery fills in behind it.
         // AutoCheckOnLaunch is honoured inside UpdatesTabViewModel.InitializeAsync.
-        _ = InitializeTabsAsync(updates, npxCache, log, _startupCts.Token, settingsRepository);
+        _ = RunStartupInitializationAsync(updates, npxCache, log, startupCts, settingsRepository);
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -74,7 +79,7 @@ public partial class App : Application
         DispatcherUnhandledException -= OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
         TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
-        CancelAndDisposeStartupCts();
+        CancelStartupCts();
         base.OnExit(e);
     }
 
@@ -87,9 +92,10 @@ public partial class App : Application
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e) =>
         WriteCrashLog("TaskScheduler.UnobservedTaskException", e.Exception);
 
-    private void CancelAndDisposeStartupCts()
+    private void CancelStartupCts() => CancelStartupCts(Volatile.Read(ref _startupCts));
+
+    internal static void CancelStartupCts(CancellationTokenSource? cts)
     {
-        var cts = Interlocked.Exchange(ref _startupCts, null);
         if (cts is null)
         {
             return;
@@ -102,9 +108,38 @@ public partial class App : Application
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    private Task RunStartupInitializationAsync(
+        UpdatesTabViewModel updates,
+        NpxCacheTabViewModel npxCache,
+        IProgress<OperationLogEvent> log,
+        CancellationTokenSource startupCts,
+        JsonSettingsRepository? settingsRepository = null) =>
+        RunStartupInitializationAsync(
+            updates,
+            npxCache,
+            log,
+            startupCts,
+            () => Interlocked.CompareExchange(ref _startupCts, null, startupCts),
+            settingsRepository);
+
+    internal static async Task RunStartupInitializationAsync(
+        UpdatesTabViewModel updates,
+        NpxCacheTabViewModel npxCache,
+        IProgress<OperationLogEvent> log,
+        CancellationTokenSource startupCts,
+        Action? onFinally,
+        JsonSettingsRepository? settingsRepository = null)
+    {
+        try
+        {
+            await InitializeTabsAsync(updates, npxCache, log, startupCts.Token, settingsRepository).ConfigureAwait(true);
+        }
         finally
         {
-            cts.Dispose();
+            onFinally?.Invoke();
+            startupCts.Dispose();
         }
     }
 
@@ -124,6 +159,14 @@ public partial class App : Application
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
+            }
+            catch (Exception ex)
+            {
+                log.Report(new OperationLogEvent(
+                    DateTime.UtcNow,
+                    string.Empty,
+                    $"Settings load failed: {ex.Message}",
+                    IsError: true));
             }
         }
 

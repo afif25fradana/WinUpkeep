@@ -283,6 +283,73 @@ public sealed class NdjsonPipeChannelTests
         Assert.False(ownedStream.CanRead);
     }
 
+    [Fact]
+    public async Task DisposeAsync_ConcurrentWithInFlightWrite_WaitsForLockInsteadOfThrowingOnRelease()
+    {
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stream = new GatedWriteStream(writeEntered, releaseWrite.Task);
+        var channel = new NdjsonPipeChannel(Stream.Null, stream, leaveOpen: true);
+
+        var writeTask = channel.WriteAsync(new CancelRequestMessage()).AsTask();
+        await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disposeTask = channel.DisposeAsync().AsTask();
+        await Task.Delay(30);
+        Assert.False(disposeTask.IsCompleted);
+
+        releaseWrite.TrySetResult();
+        await writeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, stream.WriteCount);
+    }
+
+    [Fact]
+    public async Task WriteAsync_QueuedBehindActiveWriteWhenDisposed_ThrowsObjectDisposedWithoutWriting()
+    {
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stream = new GatedWriteStream(writeEntered, releaseWrite.Task);
+        var channel = new NdjsonPipeChannel(Stream.Null, stream, leaveOpen: true);
+
+        var firstWrite = channel.WriteAsync(new CancelRequestMessage()).AsTask();
+        await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var secondWrite = channel.WriteAsync(new CancelRequestMessage()).AsTask();
+        await Task.Delay(30);
+
+        var disposeTask = channel.DisposeAsync().AsTask();
+        releaseWrite.TrySetResult();
+
+        await firstWrite.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => secondWrite);
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, stream.WriteCount);
+    }
+
+    private sealed class GatedWriteStream(TaskCompletionSource writeEntered, Task releaseWrite) : Stream
+    {
+        public int WriteCount { get; private set; }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            WriteCount++;
+            writeEntered.TrySetResult();
+            await releaseWrite.WaitAsync(cancellationToken);
+        }
+    }
+
     private sealed class ScriptedReadStream(params byte[][] chunks) : Stream
     {
         private int _index;
@@ -325,5 +392,81 @@ public sealed class NdjsonPipeChannelTests
             chunk.CopyTo(buffer.Span);
             return ValueTask.FromResult(chunk.Length);
         }
+    }
+
+    [Fact]
+    public async Task WriteAsyncAndReadAsync_AfterDisposeAsync_ThrowObjectDisposedException()
+    {
+        await using var ms = new MemoryStream();
+        var channel = new NdjsonPipeChannel(ms, leaveOpen: true);
+        await channel.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+            channel.WriteAsync(new CancelRequestMessage()).AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+            channel.ReadAsync().AsTask());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("not-a-valid-pipe")]
+    [InlineData("WinUpkeep-short")]
+    [InlineData("WinUpkeep-0123456789abcdef0123456789abcdef\n")]
+    public void PipeClient_InvalidPipeName_ThrowsArgumentException(string invalidPipeName)
+    {
+        Assert.Throws<ArgumentException>(() => new PipeClient(invalidPipeName));
+    }
+
+    [Fact]
+    public async Task PipeClient_NonPositiveTimeoutUnconnectedChannelAndPostDispose_FailLoud()
+    {
+        var pipeName = $"WinUpkeep-{Guid.NewGuid():N}";
+        var client = new PipeClient(pipeName);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.ConnectAsync(TimeSpan.Zero));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.ConnectAsync(TimeSpan.FromMilliseconds(-1)));
+
+        Assert.Throws<InvalidOperationException>(() => _ = client.Channel);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.WriteAsync(new CancelRequestMessage()).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ReadAsync().AsTask());
+
+        await client.DisposeAsync();
+        await client.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.ConnectAsync(TimeSpan.FromSeconds(1)));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.WriteAsync(new CancelRequestMessage()).AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.ReadAsync().AsTask());
+    }
+
+    [Fact]
+    public void PipeContracts_Validate_RejectsInvalidMessages()
+    {
+        Assert.Throws<InvalidDataException>(() => PipeContracts.Validate(null));
+
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new LogEventMessage(DateTime.UtcNow, null!, "msg")));
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new LogEventMessage(DateTime.UtcNow, "Git.Git", null!)));
+
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new StatusUpdateMessage("", PackageStatus.Success)));
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new StatusUpdateMessage("   ", PackageStatus.Success)));
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new StatusUpdateMessage("Git.Git", (PackageStatus)999)));
+
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new BatchResultMessage(null!)));
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new BatchResultMessage(new Dictionary<string, UpgradeResult>
+            {
+                [""] = new UpgradeResult(PackageStatus.Success, 0)
+            })));
+        Assert.Throws<InvalidDataException>(() =>
+            PipeContracts.Validate(new BatchResultMessage(new Dictionary<string, UpgradeResult>
+            {
+                ["Git.Git"] = new UpgradeResult((PackageStatus)999, 0)
+            })));
     }
 }

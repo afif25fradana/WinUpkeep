@@ -121,6 +121,7 @@ public sealed class ElevatedWorkerHandler
         });
 
         long droppedLogCount = 0;
+        bool batchResultSending = false;
 
         var writerPumpTask = Task.Run(async () =>
         {
@@ -128,6 +129,11 @@ public sealed class ElevatedWorkerHandler
             {
                 await foreach (var msg in outbound.Reader.ReadAllAsync(connectionCts.Token).ConfigureAwait(false))
                 {
+                    if (msg is BatchResultMessage)
+                    {
+                        Volatile.Write(ref batchResultSending, true);
+                    }
+
                     await channel.WriteAsync(msg, connectionCts.Token).ConfigureAwait(false);
                 }
             }
@@ -162,6 +168,11 @@ public sealed class ElevatedWorkerHandler
             catch (OperationCanceledException) when (connectionCts.IsCancellationRequested)
             {
                 // Expected during clean shutdown after writerPumpTask finishes.
+            }
+            catch (Exception ex) when ((ex is IOException or ObjectDisposedException) &&
+                                       (Volatile.Read(ref batchResultSending) || connectionCts.IsCancellationRequested))
+            {
+                // Expected if the server closes the pipe immediately after receiving BatchResultMessage.
             }
             catch (Exception ex)
             {

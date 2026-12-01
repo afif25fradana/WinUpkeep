@@ -2,9 +2,11 @@ namespace WinUpkeep.Tests.Ipc;
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using WinUpkeep;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
@@ -113,6 +115,43 @@ public sealed class PipeServerTests
     }
 
     [Fact]
+    public void CreateWorkerStartInfo_WhenExecutableIsDotnetHost_PrependsEntryAssemblyBeforeElevatedWorker()
+    {
+        var pipeName = $"WinUpkeep-{Guid.NewGuid():N}";
+        const string token = "mock-token-abcdefghijklmnopqrstuvwxyz0123456";
+
+        var psi = PipeServer.CreateWorkerStartInfo(@"C:\Program Files\dotnet\dotnet.exe", pipeName, token);
+
+        Assert.Equal(6, psi.ArgumentList.Count);
+        Assert.EndsWith(".dll", psi.ArgumentList[0], StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["--elevated-worker", "--pipe-name", pipeName, "--auth-token", token], psi.ArgumentList.Skip(1));
+
+        var explicitPsi = PipeServer.CreateWorkerStartInfo(
+            @"C:\Program Files\dotnet\dotnet.exe",
+            pipeName,
+            token,
+            @"C:\Apps\WinUpkeep.dll");
+        Assert.Equal(
+            [@"C:\Apps\WinUpkeep.dll", "--elevated-worker", "--pipe-name", pipeName, "--auth-token", token],
+            explicitPsi.ArgumentList);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            PipeServer.CreateWorkerStartInfo(@"C:\Program Files\dotnet\dotnet.exe", pipeName, token, "   "));
+    }
+
+    [Fact]
+    public void IpcProtocolDefaults_RegexesRejectTrailingNewlines()
+    {
+        const string validPipe = "WinUpkeep-0123456789abcdef0123456789abcdef";
+        const string validToken = "mock-token-abcdefghijklmnopqrstuvwxyz0123456";
+
+        Assert.Matches(IpcProtocolDefaults.PipeNameRegex, validPipe);
+        Assert.DoesNotMatch(IpcProtocolDefaults.PipeNameRegex, validPipe + "\n");
+        Assert.Matches(IpcProtocolDefaults.AuthTokenRegex, validToken);
+        Assert.DoesNotMatch(IpcProtocolDefaults.AuthTokenRegex, validToken + "\n");
+    }
+
+    [Fact]
     public async Task RunWinGetBatchElevatedAsync_UacCancelled1223_LogsReportsAndSettlesEveryPackageCancelled()
     {
         var server = new PipeServer((_, _, _) => throw new Win32Exception(1223));
@@ -175,6 +214,7 @@ public sealed class PipeServerTests
     {
         using var cts = new CancellationTokenSource();
         var workerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = new TrackingDisposable();
 
         var server = new PipeServer((_, _, _) =>
         {
@@ -183,7 +223,7 @@ public sealed class PipeServerTests
             {
                 await Task.Delay(Timeout.Infinite, token);
                 return 0;
-            });
+            }, handle);
         });
 
         var runTask = server.RunWinGetBatchElevatedAsync([TestData.WinGet("Git.Git")], ct: cts.Token);
@@ -191,6 +231,7 @@ public sealed class PipeServerTests
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+        Assert.True(handle.Disposed);
     }
 
     [Fact]
@@ -391,8 +432,12 @@ public sealed class PipeServerTests
             return new PipeServer.LaunchedWorkerProcess(async ct => await workerTask!.WaitAsync(ct));
         });
 
+        var log = new CollectingProgress<OperationLogEvent>();
+        var statuses = new CollectingProgress<(string PackageId, PackageStatus Status, string? Error)>();
         var runTask = server.RunWinGetBatchElevatedAsync(
             [TestData.WinGet("First.Pkg"), TestData.WinGet("Second.Pkg")],
+            log,
+            statuses,
             ct: cts.Token);
 
         await firstStarted.Task;
@@ -402,6 +447,10 @@ public sealed class PipeServerTests
         Assert.Equal(0, await workerTask!);
         Assert.Equal(PackageStatus.Cancelled, results["First.Pkg"].Status);
         Assert.Equal(PackageStatus.Cancelled, results["Second.Pkg"].Status);
+        Assert.Contains(statuses.Items, s => s.PackageId == "First.Pkg" && s.Status == PackageStatus.Installing);
+        Assert.Contains(statuses.Items, s => s.PackageId == "First.Pkg" && s.Status == PackageStatus.Cancelled);
+        Assert.Contains(statuses.Items, s => s.PackageId == "Second.Pkg" && s.Status == PackageStatus.Cancelled);
+        Assert.DoesNotContain(log.Items, e => e.IsError && e.Message.Contains("grace period", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -437,8 +486,12 @@ public sealed class PipeServerTests
 
         try
         {
+            var log = new CollectingProgress<OperationLogEvent>();
+            var statuses = new CollectingProgress<(string PackageId, PackageStatus Status, string? Error)>();
             var runTask = server.RunWinGetBatchElevatedAsync(
                 [TestData.WinGet("Pkg.A"), TestData.WinGet("Pkg.B")],
+                log,
+                statuses,
                 ct: cts.Token);
 
             await batchReceived.Task;
@@ -447,6 +500,8 @@ public sealed class PipeServerTests
             var results = await runTask;
             Assert.Equal(PackageStatus.Success, results["Pkg.A"].Status);
             Assert.Equal(PackageStatus.Cancelled, results["Pkg.B"].Status);
+            Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("grace period", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(statuses.Items, s => s.PackageId == "Pkg.B" && s.Status == PackageStatus.Cancelled);
         }
         finally
         {
@@ -629,6 +684,155 @@ public sealed class PipeServerTests
         Assert.Equal(PackageStatus.Failed, results["Pkg.A"].Status);
         Assert.Contains(statuses.Items, s => s.PackageId == "Pkg.A" && s.Status == PackageStatus.Installing);
         Assert.Contains(statuses.Items, s => s.PackageId == "Pkg.A" && s.Status == PackageStatus.Failed);
+    }
+
+    [Theory]
+    [InlineData(null, "WinUpkeep-0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("", "WinUpkeep-0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("   ", "WinUpkeep-0123456789abcdef0123456789abcdef", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", null, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", "   ", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", "WinUpkeep-0123456789abcdef0123456789abcdef", null)]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", "WinUpkeep-0123456789abcdef0123456789abcdef", "")]
+    [InlineData(@"C:\Apps\WinUpkeep.exe", "WinUpkeep-0123456789abcdef0123456789abcdef", "   ")]
+    public void CreateWorkerStartInfo_NullOrWhitespaceArgs_ThrowsArgumentException(
+        string? executablePath,
+        string? pipeName,
+        string? authToken)
+    {
+        Assert.ThrowsAny<ArgumentException>(() =>
+            PipeServer.CreateWorkerStartInfo(executablePath!, pipeName!, authToken!));
+    }
+
+    [Fact]
+    public void Constructor_NullStarterOrNonPositiveTimeouts_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => new PipeServer(null!));
+
+        PipeServer.WorkerProcessStarter starter = (_, _, _) => throw new InvalidOperationException();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, uacTimeout: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, uacTimeout: TimeSpan.FromMilliseconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, handshakeTimeout: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, handshakeTimeout: TimeSpan.FromMilliseconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, cancelGraceTimeout: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipeServer(starter, cancelGraceTimeout: TimeSpan.FromMilliseconds(-1)));
+    }
+
+    [Fact]
+    public async Task RunWinGetBatchElevatedAsync_UnsupportedProtocolVersion_FailsClosed()
+    {
+        Task<int>? clientTask = null;
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            clientTask = Task.Run(async () =>
+            {
+                await using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(5000);
+                var badAuth = Encoding.UTF8.GetBytes($"{{\"type\":\"auth\",\"protocolVersion\":99,\"token\":\"{authToken}\"}}\n");
+                await client.WriteAsync(badAuth);
+                await client.FlushAsync();
+                return 0;
+            });
+
+            return new PipeServer.LaunchedWorkerProcess(async ct =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return 0;
+            });
+        });
+
+        try
+        {
+            var ex = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                server.RunWinGetBatchElevatedAsync([TestData.WinGet("Git.Git")]));
+
+            Assert.Contains("protocol version", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (clientTask is not null)
+            {
+                await clientTask;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RunWinGetBatchElevatedAsync_UnexpectedMidBatchIpcMessage_ThrowsInvalidDataException()
+    {
+        Task<int>? clientTask = null;
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            clientTask = Task.Run(async () =>
+            {
+                await using var client = new PipeClient(pipeName);
+                await client.ConnectAsync(TimeSpan.FromSeconds(5));
+                await client.WriteAsync(new AuthMessage(IpcProtocolDefaults.ProtocolVersion, authToken));
+                Assert.IsType<RunBatchMessage>(await client.ReadAsync());
+                await client.WriteAsync(new CancelRequestMessage());
+                return 0;
+            });
+
+            return new PipeServer.LaunchedWorkerProcess(async ct =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return 0;
+            });
+        });
+
+        try
+        {
+            var ex = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                server.RunWinGetBatchElevatedAsync([TestData.WinGet("Git.Git")]));
+
+            Assert.Contains("Unexpected IPC message", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (clientTask is not null)
+            {
+                await clientTask;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RunWinGetBatchElevatedAsync_MidStreamTruncatedFrameDisconnect_LogsDisconnectAndSettlesAsFailed()
+    {
+        Task<int>? clientTask = null;
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            clientTask = Task.Run(async () =>
+            {
+                await using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(5000);
+                await using (var channel = new NdjsonPipeChannel(client, leaveOpen: true))
+                {
+                    await channel.WriteAsync(new AuthMessage(IpcProtocolDefaults.ProtocolVersion, authToken));
+                    Assert.IsType<RunBatchMessage>(await channel.ReadAsync());
+                }
+
+                // Write a partial NDJSON frame without newline and close to trigger EndOfStreamException (an IOException).
+                var partial = Encoding.UTF8.GetBytes("{\"type\":\"logEvent\"");
+                await client.WriteAsync(partial);
+                await client.FlushAsync();
+                return 0;
+            });
+
+            return new PipeServer.LaunchedWorkerProcess(async ct => await clientTask!);
+        });
+
+        var log = new CollectingProgress<OperationLogEvent>();
+        var statuses = new CollectingProgress<(string PackageId, PackageStatus Status, string? Error)>();
+
+        var results = await server.RunWinGetBatchElevatedAsync([TestData.WinGet("Git.Git")], log, statuses);
+        await clientTask!;
+
+        Assert.Equal(PackageStatus.Failed, results["Git.Git"].Status);
+        Assert.Contains(log.Items, e => e.IsError && e.Message.Contains("disconnected unexpectedly:", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(statuses.Items, s => s.PackageId == "Git.Git" && s.Status == PackageStatus.Failed);
     }
 
     private sealed class TrackingDisposable : IDisposable

@@ -993,6 +993,46 @@ public sealed class UpdatesTabViewModelTests
         Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("npm packages were skipped", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task CheckUpdates_DuplicateCompositeKeysInPackages_DoesNotThrowOrStickIsBusy()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git"))
+        });
+
+        var first = new PackageItemViewModel(TestData.WinGet("Git.Git", name: "Git A")) { IsSelected = true };
+        var second = new PackageItemViewModel(TestData.WinGet("git.git", name: "Git B")) { IsSelected = false };
+        vm.Packages.Add(first);
+        vm.Packages.Add(second);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        Assert.False(vm.IsBusy);
+        var row = Assert.Single(vm.Packages);
+        Assert.False(row.IsSelected);
+    }
+
+    [Fact]
+    public async Task CancelActiveOperation_WhileCheckUpdatesRunning_CancelsOperationAndClearsIsBusy()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discovery = new BlockingDiscoveryService(PackageSource.WinGet, started);
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery });
+
+        var checkTask = vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.CancelActiveOperation();
+        vm.CancelActiveOperation(); // Safe if called multiple times
+
+        await checkTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
+        vm.CancelActiveOperation(); // Safe after disposal
+    }
+
     private sealed class BlockingDiscoveryService(
         PackageSource source,
         TaskCompletionSource started) : IUpdateDiscoveryService
@@ -1005,5 +1045,197 @@ public sealed class UpdatesTabViewModelTests
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
             return Array.Empty<PackageItem>();
         }
+    }
+
+    [Fact]
+    public async Task RetryInteractive_NullRowAndMissingService_HandlesSafely()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.RetryInteractiveCommand.ExecuteAsync(null);
+        Assert.False(vm.IsBusy);
+        Assert.Empty(_log.Items);
+
+        var row = Assert.Single(vm.Packages);
+        await vm.RetryInteractiveCommand.ExecuteAsync(row);
+
+        Assert.Equal(PackageStatus.Failed, row.Status);
+        Assert.Contains("No execution service", row.ErrorMessage);
+        Assert.Contains(_log.Items, e => e.IsError && e.PackageId == "Git.Git");
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_EmptySelectionAndNpmOnlySelection_HandlesCorrectly()
+    {
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[] { NpmDiscovery(TestData.Npm("typescript")) },
+            execution: new IPackageExecutionService[] { npmExec });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        var npmRow = Assert.Single(vm.Packages);
+
+        npmRow.IsSelected = false;
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+        Assert.Equal(0, _elevated.CallCount);
+        Assert.Empty(npmExec.Invocations);
+
+        npmRow.IsSelected = true;
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+        Assert.Equal(0, _elevated.CallCount);
+        Assert.Single(npmExec.Invocations);
+        Assert.Equal(PackageStatus.Success, npmRow.Status);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_NonCancelledWinGetFailure_StillRunsNpmPackages()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.Failed, 1, "winget failed");
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { npmExec });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Equal(PackageStatus.Failed, vm.Packages.Single(r => r.Id == "Git.Git").Status);
+        Assert.Single(npmExec.Invocations);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "typescript").Status);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_WhenCancelledMidElevation_SettlesInstallingCancelledAndSkipsNpm()
+    {
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+        UpdatesTabViewModel? vm = null;
+
+        _elevated.BatchHandlerAsync = async (_, _, _, ct) =>
+        {
+            vm!.CancelCommand.Execute(null);
+            await Task.Delay(Timeout.Infinite, ct);
+            return new Dictionary<string, UpgradeResult>();
+        };
+
+        vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { npmExec });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Equal(PackageStatus.Cancelled, vm.Packages.Single(r => r.Id == "Git.Git").Status);
+        Assert.Equal(PackageStatus.UpdateAvailable, vm.Packages.Single(r => r.Id == "typescript").Status);
+        Assert.Empty(npmExec.Invocations);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("cancelled", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task IgnoreAndUnignore_NullRowAndUnignorePersistenceFailure_HandlesSafely()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Git.Git" }));
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[] { WinGetDiscovery(TestData.WinGet("Git.Git")) },
+            settings: settings);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        await vm.IgnoreCommand.ExecuteAsync(null);
+        await vm.UnignoreCommand.ExecuteAsync(null);
+        Assert.Equal(0, settings.SaveCount);
+
+        var row = Assert.Single(vm.Packages);
+        settings.NextUpdateException = new IOException("unignore locked");
+        await vm.UnignoreCommand.ExecuteAsync(row);
+
+        Assert.True(row.IsIgnored);
+        Assert.Empty(vm.VisiblePackages);
+        Assert.Contains("WinGet:Git.Git", settings.Settings.IgnoredPackages);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("unignore locked"));
+    }
+
+    [Fact]
+    public void PackagesCollectionChanged_RemoveAndReset_UnsubscribesRemovedRows()
+    {
+        var vm = CreateVm();
+        var hasSelectionEvents = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(UpdatesTabViewModel.HasSelection))
+            {
+                hasSelectionEvents++;
+            }
+        };
+
+        var row1 = new PackageItemViewModel(TestData.WinGet("Git.Git")) { IsSelected = true };
+        vm.Packages.Add(row1);
+        Assert.True(vm.HasSelection);
+
+        vm.Packages.Remove(row1);
+        Assert.False(vm.HasSelection);
+        int eventsAfterRemove = hasSelectionEvents;
+
+        row1.IsSelected = false;
+        row1.IsSelected = true;
+        Assert.False(vm.HasSelection);
+        Assert.Equal(eventsAfterRemove, hasSelectionEvents);
+
+        var row2 = new PackageItemViewModel(TestData.WinGet("Microsoft.PowerToys")) { IsSelected = true };
+        vm.Packages.Add(row2);
+        Assert.True(vm.HasSelection);
+
+        vm.Packages.Clear();
+        Assert.False(vm.HasSelection);
+        int eventsAfterReset = hasSelectionEvents;
+
+        row2.IsSelected = false;
+        row2.IsSelected = true;
+        Assert.False(vm.HasSelection);
+        Assert.Equal(eventsAfterReset, hasSelectionEvents);
+    }
+
+    [Fact]
+    public async Task CheckUpdates_MultiProviderFailure_SetsAndResetsDiscoveryWarning()
+    {
+        bool shouldFail = true;
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            new FakeUpdateDiscoveryService(PackageSource.WinGet, _ => shouldFail ? throw new InvalidOperationException("wg err") : new[] { TestData.WinGet("Git.Git") }),
+            new FakeUpdateDiscoveryService(PackageSource.NpmGlobal, _ => shouldFail ? throw new InvalidOperationException("npm err") : new[] { TestData.Npm("typescript") })
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.Equal("Some ecosystems could not be checked (WinGet, NpmGlobal). See the log.", vm.DiscoveryWarning);
+
+        shouldFail = false;
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        Assert.Null(vm.DiscoveryWarning);
+        Assert.Equal(2, vm.Packages.Count);
+    }
+
+    [Fact]
+    public void CancelActiveOperation_WhenNoBatchRunning_DoesNotThrow()
+    {
+        var vm = CreateVm();
+        vm.CancelActiveOperation();
+        Assert.False(vm.IsBusy);
     }
 }

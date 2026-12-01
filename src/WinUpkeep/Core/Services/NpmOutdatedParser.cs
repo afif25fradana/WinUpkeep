@@ -7,11 +7,11 @@ using WinUpkeep.Core.Models;
 public static class NpmOutdatedParser
 {
     private static readonly Regex PackageNameRegex = new(
-        @"^(@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]*$",
+        @"^(@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]*\z",
         RegexOptions.Compiled);
 
     private static readonly Regex VersionRegex = new(
-        @"^(latest|[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.-]+)?)$",
+        @"^(latest|[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.-]+)?)\z",
         RegexOptions.Compiled);
 
     public static bool IsValidPackageName(string packageName) =>

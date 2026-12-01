@@ -1,8 +1,11 @@
 namespace WinUpkeep.Tests;
 
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
+using WinUpkeep.Core.Services;
 using WinUpkeep.Presentation.ViewModels;
 using WinUpkeep.Tests.Fakes;
 using Xunit;
@@ -123,5 +126,226 @@ public sealed class AppStartupTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public async Task InitializeTabsAsync_WhenSettingsRepositoryThrows_LogsErrorAndStillInitializesTabs()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winupkeep-settings-acl-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var settingsPath = Path.Combine(tempDir, "user_settings.json");
+        await File.WriteAllTextAsync(settingsPath, "{}");
+
+        var currentUser = WindowsIdentity.GetCurrent().User!;
+        var denyRule = new FileSystemAccessRule(currentUser, FileSystemRights.ReadData, AccessControlType.Deny);
+        var fileInfo = new FileInfo(settingsPath);
+        var security = fileInfo.GetAccessControl();
+        security.AddAccessRule(denyRule);
+        fileInfo.SetAccessControl(security);
+
+        try
+        {
+            var log = new CollectingProgress<OperationLogEvent>();
+            var discovery = new FakeUpdateDiscoveryService(PackageSource.WinGet);
+            var repo = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
+            var updates = new UpdatesTabViewModel(
+                new IUpdateDiscoveryService[] { discovery },
+                Array.Empty<IPackageExecutionService>(),
+                new FakeElevatedExecutionService(),
+                repo,
+                log);
+            var npxCache = new NpxCacheTabViewModel(new FakeNpxCacheService(), repo, log);
+
+            await App.InitializeTabsAsync(
+                updates,
+                npxCache,
+                log,
+                CancellationToken.None,
+                new JsonSettingsRepository(settingsPath));
+
+            Assert.Equal(1, discovery.CallCount);
+            Assert.Contains(log.Items, e => e.IsError && e.Message.StartsWith("Settings load failed:", StringComparison.Ordinal));
+        }
+        finally
+        {
+            var restore = fileInfo.GetAccessControl();
+            restore.RemoveAccessRule(denyRule);
+            fileInfo.SetAccessControl(restore);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RunStartupInitializationAsync_CancelWhileRunning_CancelsWithoutDisposingUntilFinished()
+    {
+        var log = new CollectingProgress<OperationLogEvent>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discovery = new GatedDiscoveryService(started, release.Task);
+        var repo = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: true));
+
+        var updates = new UpdatesTabViewModel(
+            new IUpdateDiscoveryService[] { discovery },
+            Array.Empty<IPackageExecutionService>(),
+            new FakeElevatedExecutionService(),
+            repo,
+            log);
+        var npxCache = new NpxCacheTabViewModel(new FakeNpxCacheService(), repo, log);
+
+        using var startupCts = new CancellationTokenSource();
+        bool referenceCleared = false;
+
+        var runTask = App.RunStartupInitializationAsync(
+            updates,
+            npxCache,
+            log,
+            startupCts,
+            () => referenceCleared = true);
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        App.CancelStartupCts(startupCts);
+        Assert.True(startupCts.IsCancellationRequested);
+        Assert.False(referenceCleared);
+        _ = startupCts.Token.WaitHandle; // Not yet disposed while task is still unwinding
+
+        App.CancelStartupCts(startupCts); // Repeated cancel does not throw
+        release.TrySetResult();
+
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(referenceCleared);
+        Assert.Throws<ObjectDisposedException>(() => _ = startupCts.Token.WaitHandle);
+        App.CancelStartupCts(startupCts); // Safe after disposal
+    }
+
+    private sealed class GatedDiscoveryService(TaskCompletionSource started, Task release) : IUpdateDiscoveryService
+    {
+        public PackageSource Source => PackageSource.WinGet;
+
+        public async Task<IReadOnlyList<PackageItem>> DiscoverUpdatesAsync(bool includeUnknown = false, CancellationToken ct = default)
+        {
+            started.TrySetResult();
+            await release.WaitAsync(CancellationToken.None);
+            ct.ThrowIfCancellationRequested();
+            return Array.Empty<PackageItem>();
+        }
+    }
+
+    [Fact]
+    public async Task InitializeTabsAsync_WithValidSettingsRepository_InitializesBothTabsWithoutErrors()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winupkeep-settings-ok-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var settingsPath = Path.Combine(tempDir, "user_settings.json");
+        await File.WriteAllTextAsync(settingsPath, "{\"autoCheckOnLaunch\":false}");
+
+        try
+        {
+            var log = new CollectingProgress<OperationLogEvent>();
+            var discovery = new FakeUpdateDiscoveryService(PackageSource.WinGet);
+            var tabRepo = new InMemorySettingsRepository(new AppSettings(
+                autoCheckOnLaunch: true,
+                protectedNpxHashes: ["keephash"]));
+
+            var updates = new UpdatesTabViewModel(
+                new IUpdateDiscoveryService[] { discovery },
+                Array.Empty<IPackageExecutionService>(),
+                new FakeElevatedExecutionService(),
+                tabRepo,
+                log);
+            var npxCache = new NpxCacheTabViewModel(new FakeNpxCacheService(), tabRepo, log);
+            npxCache.Items.Add(new NpxCacheItemViewModel(TestData.Npx("keephash")));
+
+            await App.InitializeTabsAsync(
+                updates,
+                npxCache,
+                log,
+                CancellationToken.None,
+                new JsonSettingsRepository(settingsPath));
+
+            Assert.True(npxCache.Items[0].IsProtected);
+            Assert.Equal(1, discovery.CallCount);
+            Assert.DoesNotContain(log.Items, e => e.IsError);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task InitializeTabsAsync_WhenCancelledDuringUpdatesInitialize_ReturnsCleanlyWithoutLoggingError()
+    {
+        var log = new CollectingProgress<OperationLogEvent>();
+        using var cts = new CancellationTokenSource();
+
+        var npxRepo = new InMemorySettingsRepository(new AppSettings(protectedNpxHashes: ["abc123"]));
+        var cancellingUpdatesRepo = new CancellingLoadSettingsRepository(cts);
+
+        var updates = new UpdatesTabViewModel(
+            Array.Empty<IUpdateDiscoveryService>(),
+            Array.Empty<IPackageExecutionService>(),
+            new FakeElevatedExecutionService(),
+            cancellingUpdatesRepo,
+            log);
+
+        var npxCache = new NpxCacheTabViewModel(new FakeNpxCacheService(), npxRepo, log);
+        npxCache.Items.Add(new NpxCacheItemViewModel(TestData.Npx("abc123")));
+
+        await App.InitializeTabsAsync(updates, npxCache, log, cts.Token);
+
+        Assert.True(npxCache.Items[0].IsProtected);
+        Assert.Empty(log.Items);
+    }
+
+    [Fact]
+    public void WriteCrashLog_NullExceptionAndUnwritablePath_HandlesSafely()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winupkeep-crash-null-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var crashLogPath = Path.Combine(tempDir, "crash.log");
+        var blockingFile = Path.Combine(tempDir, "not-a-directory");
+        File.WriteAllText(blockingFile, "occupied");
+
+        try
+        {
+            App.WriteCrashLog("AppDomain.UnhandledException", null, crashLogPath);
+            Assert.True(File.Exists(crashLogPath));
+            var content = File.ReadAllText(crashLogPath);
+            Assert.Contains("AppDomain.UnhandledException", content);
+            Assert.Contains("(no exception details)", content);
+
+            // Parent path is a regular file, causing Directory.CreateDirectory to throw IOException.
+            App.WriteCrashLog("DispatcherUnhandledException", new InvalidOperationException("ignored"), Path.Combine(blockingFile, "crash.log"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private sealed class CancellingLoadSettingsRepository(CancellationTokenSource cts) : ISettingsRepository
+    {
+        public Task<AppSettings> LoadSettingsAsync(CancellationToken ct = default)
+        {
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(new AppSettings());
+        }
+
+        public Task SaveSettingsAsync(AppSettings settings, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<AppSettings> UpdateAsync(Func<AppSettings, AppSettings> mutator, CancellationToken ct = default) =>
+            Task.FromResult(mutator(new AppSettings()));
     }
 }

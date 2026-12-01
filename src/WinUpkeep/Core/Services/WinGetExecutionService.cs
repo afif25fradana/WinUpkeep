@@ -9,11 +9,11 @@ using WinUpkeep.Core.Models;
 public sealed class WinGetExecutionService : IPackageExecutionService
 {
     private static readonly Regex PackageIdRegex = new(
-        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.\+]{0,127}$",
+        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.\+]{0,127}\z",
         RegexOptions.Compiled);
 
     private static readonly Regex SourceNameRegex = new(
-        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,63}$",
+        @"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,63}\z",
         RegexOptions.Compiled);
 
     internal static bool IsValidPackageId(string? id) =>

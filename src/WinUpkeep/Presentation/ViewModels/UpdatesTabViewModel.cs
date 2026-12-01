@@ -105,17 +105,25 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
             return;
         }
 
+        CancellationTokenSource? linkedCts = null;
         IsBusy = true;
-        DiscoveryWarning = null;
-        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _batchCts = linkedCts;
-        CancellationToken effectiveCt = linkedCts.Token;
-
-        var previousSelection = Packages
-            .ToDictionary(p => p.CompositeKey, p => p.IsSelected, StringComparer.OrdinalIgnoreCase);
 
         try
         {
+            DiscoveryWarning = null;
+            ct.ThrowIfCancellationRequested();
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _batchCts = linkedCts;
+            CancellationToken effectiveCt = linkedCts.Token;
+
+            var previousSelection = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Packages)
+            {
+                previousSelection[p.CompositeKey] = previousSelection.TryGetValue(p.CompositeKey, out bool sel)
+                    ? sel && p.IsSelected
+                    : p.IsSelected;
+            }
+
             var discovered = new List<PackageItem>();
             var failedSources = new List<string>();
 
@@ -170,8 +178,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
         finally
         {
-            linkedCts.Dispose();
             _batchCts = null;
+            linkedCts?.Dispose();
             IsBusy = false;
         }
     }
@@ -322,9 +330,11 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(IsBusy))]
-    private void Cancel()
+    private void Cancel() => CancelActiveOperation();
+
+    internal void CancelActiveOperation()
     {
-        var cts = _batchCts;
+        var cts = Volatile.Read(ref _batchCts);
         if (cts is null)
         {
             return;
@@ -453,12 +463,14 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
     private async Task RunBatchAsync(Func<CancellationToken, Task> body)
     {
+        CancellationTokenSource? batchCts = null;
         IsBusy = true;
-        _batchCts = new CancellationTokenSource();
 
         try
         {
-            await body(_batchCts.Token).ConfigureAwait(true);
+            batchCts = new CancellationTokenSource();
+            _batchCts = batchCts;
+            await body(batchCts.Token).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
@@ -472,8 +484,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
         finally
         {
-            _batchCts.Dispose();
             _batchCts = null;
+            batchCts?.Dispose();
             IsBusy = false;
         }
     }

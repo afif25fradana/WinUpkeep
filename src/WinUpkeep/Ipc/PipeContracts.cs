@@ -16,11 +16,11 @@ public static class IpcProtocolDefaults
     public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
 
     public static readonly Regex PipeNameRegex = new(
-        @"^WinUpkeep-[0-9a-fA-F]{32}$",
+        @"^WinUpkeep-[0-9a-fA-F]{32}\z",
         RegexOptions.Compiled);
 
     public static readonly Regex AuthTokenRegex = new(
-        @"^[A-Za-z0-9_\-]{32,256}$",
+        @"^[A-Za-z0-9_\-]{32,256}\z",
         RegexOptions.Compiled);
 }
 
