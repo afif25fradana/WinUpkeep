@@ -432,6 +432,42 @@ public sealed class NpxCacheTabViewModelTests
         Assert.Contains(nameof(NpxCacheTabViewModel.EmptyStateMessage), notified);
     }
 
+    [Fact]
+    public void NpxCacheItemViewModel_IsIdleCached_TransitionsAndNotifiesAcrossStates()
+    {
+        var idleItem = new NpxCacheItemViewModel(TestData.Npx("idle1", 1024, isEmptyOrInvalid: false, "tsx@4.0.0"));
+        var notified = new List<string>();
+        idleItem.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        Assert.True(idleItem.IsIdleCached);
+
+        idleItem.IsProtected = true;
+        Assert.False(idleItem.IsIdleCached);
+        Assert.Contains(nameof(NpxCacheItemViewModel.IsIdleCached), notified);
+
+        notified.Clear();
+        idleItem.IsLockedByRunningProcess = true;
+        Assert.False(idleItem.IsIdleCached);
+        Assert.Contains(nameof(NpxCacheItemViewModel.IsIdleCached), notified);
+
+        notified.Clear();
+        idleItem.IsProtected = false;
+        Assert.False(idleItem.IsIdleCached);
+        Assert.Contains(nameof(NpxCacheItemViewModel.IsIdleCached), notified);
+
+        notified.Clear();
+        idleItem.IsLockedByRunningProcess = false;
+        Assert.True(idleItem.IsIdleCached);
+        Assert.Contains(nameof(NpxCacheItemViewModel.IsIdleCached), notified);
+
+        var emptyItem = new NpxCacheItemViewModel(TestData.Npx("empty1", 0, isEmptyOrInvalid: true));
+        Assert.False(emptyItem.IsIdleCached);
+        emptyItem.IsProtected = true;
+        Assert.False(emptyItem.IsIdleCached);
+        emptyItem.IsProtected = false;
+        Assert.False(emptyItem.IsIdleCached);
+    }
+
     private sealed class ThrowingNpxCacheService : INpxCacheService
     {
         public Task<IReadOnlyList<NpxCacheItem>> ScanCacheAsync(CancellationToken ct = default) =>

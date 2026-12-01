@@ -1337,4 +1337,104 @@ public sealed class UpdatesTabViewModelTests
         Assert.Equal("Everything is up to date", vm.EmptyStateMessage);
         Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
     }
+
+    [Fact]
+    public async Task SelectionSummary_TracksEmptySelectionTogglesFilterAndShowIgnoredWithoutInflation()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Ignored.App" }));
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(
+                    TestData.WinGet("Git.Git", name: "Git"),
+                    TestData.WinGet("Microsoft.PowerToys", name: "PowerToys"),
+                    TestData.WinGet("Ignored.App", name: "Ignored App"))
+            },
+            settings: settings);
+
+        Assert.Equal(string.Empty, vm.SelectionSummary);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        Assert.Equal("2 of 2 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        vm.Packages.Single(p => p.Id == "Git.Git").IsSelected = false;
+        Assert.Equal("1 of 2 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        vm.ShowIgnored = true;
+        Assert.Equal("1 of 2 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        vm.FilterText = "power";
+        Assert.Equal("1 of 2 selected (1 shown)", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        vm.FilterText = "   ";
+        Assert.Equal("1 of 2 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        vm.Packages.Clear();
+        Assert.Equal(string.Empty, vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+    }
+
+    [Fact]
+    public async Task SelectionSummary_AllIgnoredReturnsEmptyAndIgnoreUnignoreOnUncheckedRowNotifies()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(autoCheckOnLaunch: false));
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(
+                    TestData.WinGet("Git.Git", name: "Git"),
+                    TestData.WinGet("Discord.Discord", name: "Discord", requiresExplicitTarget: true, status: PackageStatus.ManualUpgradeRequired))
+            },
+            settings: settings);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var git = vm.Packages.Single(p => p.Id == "Git.Git");
+        var discord = vm.Packages.Single(p => p.Id == "Discord.Discord");
+        Assert.False(discord.IsSelected);
+        Assert.Equal("1 of 2 selected", vm.SelectionSummary);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        // Ignore an already-unchecked manual row; IsSelected does not change, so IsIgnored must notify SelectionSummary
+        await vm.IgnoreCommand.ExecuteAsync(discord);
+        Assert.Equal("1 of 1 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        await vm.IgnoreCommand.ExecuteAsync(git);
+        Assert.Equal(string.Empty, vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        notified.Clear();
+        await vm.UnignoreCommand.ExecuteAsync(discord);
+        Assert.Equal("0 of 1 selected", vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+
+        // Direct row.IsIgnored mutation without ApplyFilter must still raise SelectionSummary
+        notified.Clear();
+        discord.IsIgnored = true;
+        Assert.Equal(string.Empty, vm.SelectionSummary);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+    }
 }

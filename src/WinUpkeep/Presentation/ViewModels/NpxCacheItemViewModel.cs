@@ -10,9 +10,11 @@ public sealed partial class NpxCacheItemViewModel : ObservableObject
     private bool _isSelected;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdleCached))]
     private bool _isProtected;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdleCached))]
     private bool _isLockedByRunningProcess;
 
     public NpxCacheItemViewModel(NpxCacheItem model)
@@ -32,6 +34,8 @@ public sealed partial class NpxCacheItemViewModel : ObservableObject
     public long TotalSizeBytes => Model.TotalSizeBytes;
     public DateTime LastAccessedUtc => Model.LastAccessedUtc;
     public bool IsEmptyOrInvalid => Model.IsEmptyOrInvalid;
+
+    public bool IsIdleCached => !IsEmptyOrInvalid && !IsProtected && !IsLockedByRunningProcess;
 
     public string PackagesDisplay => Packages.Count == 0
         ? "(no packages)"

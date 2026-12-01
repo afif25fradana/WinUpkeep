@@ -23,66 +23,111 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
-            <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
-                <ui:Button Content="Check Updates"
-                           Appearance="Primary"
-                           MinWidth="118"
-                           Command="{Binding CheckUpdatesCommand}" />
-                <ui:Button Content="Select All"
-                           Margin="8,0,0,0"
-                           Command="{Binding SelectAllCommand}" />
-                <ui:Button Content="Update Selected"
-                           Margin="8,0,0,0"
-                           Command="{Binding UpdateSelectedCommand}" />
-                <ui:Button Content="Update All (Elevated)"
-                           Margin="8,0,0,0"
-                           Command="{Binding UpdateAllElevatedCommand}" />
-                <ui:Button Content="Cancel"
-                           Margin="8,0,0,0"
-                           Command="{Binding CancelCommand}" />
-            </StackPanel>
+        <Grid Grid.Row="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-            <ui:TextBox MinWidth="240"
-                        Width="260"
-                        Margin="0,0,12,6"
-                        VerticalAlignment="Center"
-                        IconPlacement="Right"
-                        ClearButtonEnabled="True"
-                        PlaceholderText="Filter by name or id"
-                        AutomationProperties.Name="Filter packages"
-                        Text="{Binding FilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                <ui:TextBox.Icon>
-                    <ui:SymbolIcon Symbol="Search24" />
-                </ui:TextBox.Icon>
-                <ui:TextBox.Style>
-                    <Style TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                <Setter Property="IsEnabled" Value="False" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </ui:TextBox.Style>
-            </ui:TextBox>
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
 
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
-                <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                                <Setter Property="IsEnabled" Value="False" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </StackPanel.Style>
-                <ui:ToggleSwitch Content="Show Ignored"
-                                 IsChecked="{Binding ShowIgnored, Mode=TwoWay}" />
-                <ui:ToggleSwitch Content="Include Unknown"
-                                 Margin="16,0,0,0"
-                                 IsChecked="{Binding IncludeUnknown, Mode=TwoWay}" />
-            </StackPanel>
-        </WrapPanel>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button Content="Check Updates"
+                               Appearance="Primary"
+                               MinWidth="118"
+                               Command="{Binding CheckUpdatesCommand}" />
+                    <ui:Button Content="Select All"
+                               Margin="8,0,0,0"
+                               Command="{Binding SelectAllCommand}" />
+                    <ui:Button Content="Update Selected"
+                               Margin="8,0,0,0"
+                               Command="{Binding UpdateSelectedCommand}" />
+                    <ui:Button Content="Update All (Elevated)"
+                               Margin="8,0,0,0"
+                               Command="{Binding UpdateAllElevatedCommand}" />
+                    <ui:Button Content="Cancel"
+                               Margin="8,0,0,0"
+                               Command="{Binding CancelCommand}" />
+                </StackPanel>
+
+                <TextBlock Grid.Column="1"
+                           Margin="12,0,0,0"
+                           HorizontalAlignment="Right"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           Text="{Binding SelectionSummary}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectionSummary}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding SelectionSummary}" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+
+            <Grid Grid.Row="1" Margin="0,8,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <ui:TextBox Grid.Column="0"
+                            MinWidth="240"
+                            Width="260"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            IconPlacement="Right"
+                            ClearButtonEnabled="True"
+                            PlaceholderText="Filter by name or id"
+                            AutomationProperties.Name="Filter packages"
+                            Text="{Binding FilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                    <ui:TextBox.Icon>
+                        <ui:SymbolIcon Symbol="Search24" />
+                    </ui:TextBox.Icon>
+                    <ui:TextBox.Style>
+                        <Style TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                    <Setter Property="IsEnabled" Value="False" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ui:TextBox.Style>
+                </ui:TextBox>
+
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Margin="16,0,0,0">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                    <Setter Property="IsEnabled" Value="False" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
+                    <ui:ToggleSwitch Content="Show Ignored"
+                                     IsChecked="{Binding ShowIgnored, Mode=TwoWay}" />
+                    <ui:ToggleSwitch Content="Include Unknown"
+                                     Margin="16,0,0,0"
+                                     IsChecked="{Binding IncludeUnknown, Mode=TwoWay}" />
+                </StackPanel>
+            </Grid>
+        </Grid>
 
         <Border Grid.Row="1" Margin="0,0,0,10">
             <Border.Style>
@@ -166,13 +211,27 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Application" Width="2*" MinWidth="140">
+                <DataGridTemplateColumn Header="Application" Width="2.2*" MinWidth="180">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel VerticalAlignment="Center" Margin="11,4,8,4">
-                                <TextBlock Text="{Binding Name}"
-                                           TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding Name}" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               VerticalAlignment="Center"
+                                               Text="{Binding Name}"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Name}" />
+                                    <ui:Badge Grid.Column="1"
+                                              Margin="6,0,0,0"
+                                              VerticalAlignment="Center"
+                                              Content="Manual"
+                                              Appearance="Info"
+                                              Visibility="{Binding ShowManualBadge, Converter={StaticResource BoolToVisibility}}" />
+                                </Grid>
                                 <TextBlock Text="{Binding WarningNotice}"
                                            FontSize="11"
                                            Opacity="0.75"
@@ -206,56 +265,112 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Version" Width="1.9*" MinWidth="140">
+                <DataGridTemplateColumn Header="Version" Width="1.8*" MinWidth="150">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock VerticalAlignment="Center"
-                                       Margin="11,0,8,0"
-                                       TextTrimming="CharacterEllipsis">
-                                <TextBlock.ToolTip>
-                                    <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                        <TextBlock>
-                                            <TextBlock.Text>
-                                                <MultiBinding StringFormat="{}{0} → {1}">
-                                                    <Binding Path="InstalledVersion" />
-                                                    <Binding Path="AvailableVersion" />
-                                                </MultiBinding>
-                                            </TextBlock.Text>
-                                        </TextBlock>
-                                    </ToolTip>
-                                </TextBlock.ToolTip>
-                                <Run Text="{Binding InstalledVersion, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                <Run Text="  →  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                <Run Text="{Binding AvailableVersion, Mode=OneWay}" FontWeight="SemiBold" />
-                            </TextBlock>
-                        </DataTemplate>
-                    </DataGridTemplateColumn.CellTemplate>
-                </DataGridTemplateColumn>
-
-                <DataGridTemplateColumn Header="Notices" Width="0.7*" MinWidth="110">
-                    <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
-                                <ui:Badge Content="Major"
+                            <Grid VerticalAlignment="Center" Margin="11,0,8,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis">
+                                    <TextBlock.ToolTip>
+                                        <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                            <TextBlock>
+                                                <TextBlock.Text>
+                                                    <MultiBinding StringFormat="{}{0} → {1}">
+                                                        <Binding Path="InstalledVersion" />
+                                                        <Binding Path="AvailableVersion" />
+                                                    </MultiBinding>
+                                                </TextBlock.Text>
+                                            </TextBlock>
+                                        </ToolTip>
+                                    </TextBlock.ToolTip>
+                                    <Run Text="{Binding InstalledVersion, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <Run Text="  →  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    <Run Text="{Binding AvailableVersion, Mode=OneWay}" FontWeight="SemiBold" />
+                                </TextBlock>
+                                <ui:Badge Grid.Column="1"
+                                          Margin="6,0,0,0"
+                                          VerticalAlignment="Center"
+                                          Content="Major"
                                           Appearance="Caution"
-                                          Margin="0,2,6,2"
                                           Visibility="{Binding IsMajorUpdate, Converter={StaticResource BoolToVisibility}}" />
-                                <ui:Badge Content="Manual"
-                                          Appearance="Info"
-                                          Margin="0,2,0,2"
-                                          Visibility="{Binding ShowManualBadge, Converter={StaticResource BoolToVisibility}}" />
-                            </WrapPanel>
+                            </Grid>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Status" Width="0.9*" MinWidth="135">
+                <DataGridTemplateColumn Header="Status" Width="1.2*" MinWidth="135">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock VerticalAlignment="Center"
-                                       Margin="11,0,8,0"
-                                       Text="{Binding Status, Converter={StaticResource PackageDisplay}}"
-                                       ToolTip="{Binding ErrorMessage}" />
+                            <StackPanel VerticalAlignment="Center" Margin="11,4,8,4">
+                                <TextBlock Text="{Binding Status, Converter={StaticResource PackageDisplay}}"
+                                           ToolTip="{Binding ErrorMessage}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Status}" Value="UpdateAvailable">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="UpToDate">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Skipped">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Installing">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Success">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Failed">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="ManualUpgradeRequired">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Cancelled">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Margin="0,2,0,0"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                                           Text="{Binding ErrorMessage}"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxHeight="32"
+                                           ToolTip="{Binding ErrorMessage}"
+                                           AutomationProperties.Name="{Binding ErrorMessage}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Status}" Value="Failed">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding ErrorMessage}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding ErrorMessage}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
@@ -276,20 +391,20 @@
                                         </Style>
                                     </Border.Style>
                                     <ui:Button Content="Retry Interactive"
-                                               Appearance="Secondary"
+                                               Style="{StaticResource RowActionButtonStyle}"
                                                AutomationProperties.Name="{Binding Name, StringFormat='Retry interactive update for {0}'}"
                                                Command="{Binding DataContext.RetryInteractiveCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}" />
                                 </Border>
                                 <Grid Margin="0,2,0,2">
                                     <ui:Button Content="Ignore"
-                                               Appearance="Secondary"
+                                               Style="{StaticResource RowActionButtonStyle}"
                                                AutomationProperties.Name="{Binding Name, StringFormat='Ignore {0}'}"
                                                Command="{Binding DataContext.IgnoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}"
                                                Visibility="{Binding IsIgnored, Converter={StaticResource InverseBoolToVisibility}}" />
                                     <ui:Button Content="Unignore"
-                                               Appearance="Secondary"
+                                               Style="{StaticResource RowActionButtonStyle}"
                                                AutomationProperties.Name="{Binding Name, StringFormat='Unignore {0}'}"
                                                Command="{Binding DataContext.UnignoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}"

@@ -118,19 +118,7 @@
             </ui:DataGrid.RowStyle>
 
             <ui:DataGrid.Columns>
-                <DataGridTemplateColumn Header="Hash" Width="1*" MinWidth="120">
-                    <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                            <TextBlock VerticalAlignment="Center"
-                                       Margin="11,0,8,0"
-                                       Text="{Binding Hash}"
-                                       TextTrimming="CharacterEllipsis"
-                                       ToolTip="{Binding Hash}" />
-                        </DataTemplate>
-                    </DataGridTemplateColumn.CellTemplate>
-                </DataGridTemplateColumn>
-
-                <DataGridTemplateColumn Header="Packages" Width="2*" MinWidth="130">
+                <DataGridTemplateColumn Header="Packages" Width="2.2*" MinWidth="150">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -142,17 +130,24 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Size" Width="88" MinWidth="88">
+                <DataGridTemplateColumn Header="Size" Width="92" MinWidth="88">
+                    <DataGridTemplateColumn.HeaderStyle>
+                        <Style TargetType="{x:Type DataGridColumnHeader}" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                            <Setter Property="HorizontalContentAlignment" Value="Right" />
+                        </Style>
+                    </DataGridTemplateColumn.HeaderStyle>
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
-                                       Margin="11,0,8,0"
+                                       HorizontalAlignment="Right"
+                                       TextAlignment="Right"
+                                       Margin="8,0,12,0"
                                        Text="{Binding TotalSizeDisplay}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Last Used" Width="1*" MinWidth="140">
+                <DataGridTemplateColumn Header="Last Used" Width="1*" MinWidth="130">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -163,7 +158,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="State" Width="1*" MinWidth="130">
+                <DataGridTemplateColumn Header="State" Width="1*" MinWidth="120">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
@@ -179,38 +174,59 @@
                                           Appearance="Success"
                                           Margin="0,2,0,2"
                                           Visibility="{Binding IsLockedByRunningProcess, Converter={StaticResource BoolToVisibility}}" />
+                                <TextBlock Text="Cached"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,2,0,2"
+                                           Visibility="{Binding IsIdleCached, Converter={StaticResource BoolToVisibility}}" />
                             </WrapPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="180" MinWidth="180">
+                <DataGridTemplateColumn Header="Hash" Width="0.9*" MinWidth="105">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBlock VerticalAlignment="Center"
+                                       Margin="11,0,8,0"
+                                       FontFamily="Consolas"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       Text="{Binding Hash}"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Hash}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTemplateColumn Header="" Width="188" MinWidth="188">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
                                 <ui:Button Content="Protect"
-                                           Appearance="Secondary"
+                                           Style="{StaticResource RowActionButtonStyle}"
                                            AutomationProperties.Name="{Binding Hash, StringFormat='Protect cache entry {0}'}"
                                            Command="{Binding DataContext.ToggleProtectedCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                            CommandParameter="{Binding}"
                                            Visibility="{Binding IsProtected, Converter={StaticResource InverseBoolToVisibility}}" />
                                 <ui:Button Content="Unprotect"
-                                           Appearance="Secondary"
+                                           Style="{StaticResource RowActionButtonStyle}"
                                            AutomationProperties.Name="{Binding Hash, StringFormat='Unprotect cache entry {0}'}"
                                            Command="{Binding DataContext.ToggleProtectedCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                            CommandParameter="{Binding}"
                                            Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Button Content="Delete"
-                                           Appearance="Danger"
                                            Margin="6,0,0,0"
                                            AutomationProperties.Name="{Binding Hash, StringFormat='Delete cache entry {0}'}"
                                            Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                            CommandParameter="{Binding}">
                                     <ui:Button.Style>
-                                        <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                        <Style TargetType="ui:Button" BasedOn="{StaticResource RowCriticalActionButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsLockedByRunningProcess}" Value="True">
                                                     <Setter Property="IsEnabled" Value="False" />
+                                                    <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+                                                    <Setter Property="ToolTip" Value="Locked by a running process and cannot be deleted." />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>

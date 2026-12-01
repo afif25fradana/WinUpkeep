@@ -115,6 +115,23 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
     public bool HasSelection => Packages.Any(p => p.IsSelected);
 
+    public string SelectionSummary
+    {
+        get
+        {
+            int selectableCount = Packages.Count(p => !p.IsIgnored);
+            if (selectableCount == 0)
+            {
+                return string.Empty;
+            }
+
+            int selectedCount = Packages.Count(p => p.IsSelected && !p.IsIgnored);
+            return string.IsNullOrWhiteSpace(FilterText)
+                ? $"{selectedCount} of {selectableCount} selected"
+                : $"{selectedCount} of {selectableCount} selected ({VisiblePackages.Count} shown)";
+        }
+    }
+
     private bool CanStartBatch => !IsBusy;
 
     private bool CanUpdateSelection => !IsBusy && HasSelection;
@@ -586,6 +603,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(EmptyStateMessage));
+        OnPropertyChanged(nameof(SelectionSummary));
     }
 
     private void SettleInstallingRows(PackageStatus status, string? message)
@@ -664,11 +682,16 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         {
             RefreshHasSelection();
         }
+        else if (string.Equals(e.PropertyName, nameof(PackageItemViewModel.IsIgnored), StringComparison.Ordinal))
+        {
+            OnPropertyChanged(nameof(SelectionSummary));
+        }
     }
 
     private void RefreshHasSelection()
     {
         OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(SelectionSummary));
         UpdateSelectedCommand.NotifyCanExecuteChanged();
         UpdateAllElevatedCommand.NotifyCanExecuteChanged();
     }
