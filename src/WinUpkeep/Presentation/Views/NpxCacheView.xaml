@@ -14,7 +14,7 @@
         <conv:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVisibility" />
     </UserControl.Resources>
 
-    <Grid Margin="4,12,4,0">
+    <Grid MaxWidth="1400" Margin="4,12,4,0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -87,7 +87,7 @@
             </ui:DataGrid.Resources>
 
             <ui:DataGrid.Columns>
-                <DataGridTemplateColumn Header="Hash" Width="180">
+                <DataGridTemplateColumn Header="Hash" Width="150" MinWidth="140">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -99,7 +99,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Packages" Width="*" MinWidth="180">
+                <DataGridTemplateColumn Header="Packages" Width="*" MinWidth="120">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -111,7 +111,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Size" Width="Auto">
+                <DataGridTemplateColumn Header="Size" Width="90" MinWidth="85">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -121,7 +121,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Last Used" Width="Auto">
+                <DataGridTemplateColumn Header="Last Used" Width="142" MinWidth="138">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -132,27 +132,28 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="State" Width="Auto">
+                <DataGridTemplateColumn Header="State" Width="Auto" MinWidth="130">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
                                 <ui:Badge Content="Orphaned"
                                           Appearance="Caution"
-                                          Margin="0,0,6,0"
+                                          Margin="0,2,6,2"
                                           Visibility="{Binding IsEmptyOrInvalid, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Badge Content="Protected"
                                           Appearance="Info"
-                                          Margin="0,0,6,0"
+                                          Margin="0,2,6,2"
                                           Visibility="{Binding IsProtected, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Badge Content="Active / In Use"
                                           Appearance="Success"
+                                          Margin="0,2,0,2"
                                           Visibility="{Binding IsLockedByRunningProcess, Converter={StaticResource BoolToVisibility}}" />
-                            </StackPanel>
+                            </WrapPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="Auto">
+                <DataGridTemplateColumn Header="" Width="185" MinWidth="185">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">

@@ -15,7 +15,7 @@
         <conv:PackageDisplayConverter x:Key="PackageDisplay" />
     </UserControl.Resources>
 
-    <Grid Margin="4,12,4,0">
+    <Grid MaxWidth="1400" Margin="4,12,4,0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -151,7 +151,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Application" Width="*" MinWidth="200">
+                <DataGridTemplateColumn Header="Application" Width="*" MinWidth="180">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel VerticalAlignment="Center" Margin="11,4,8,4">
@@ -180,7 +180,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Source" Width="Auto">
+                <DataGridTemplateColumn Header="Source" Width="85" MinWidth="80">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -211,23 +211,24 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Notices" Width="Auto">
+                <DataGridTemplateColumn Header="Notices" Width="Auto" MinWidth="80">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
                                 <ui:Badge Content="Major"
                                           Appearance="Caution"
-                                          Margin="0,0,6,0"
+                                          Margin="0,2,6,2"
                                           Visibility="{Binding IsMajorUpdate, Converter={StaticResource BoolToVisibility}}" />
                                 <ui:Badge Content="Manual / Self-Updating"
                                           Appearance="Info"
+                                          Margin="0,2,0,2"
                                           Visibility="{Binding ShowManualBadge, Converter={StaticResource BoolToVisibility}}" />
-                            </StackPanel>
+                            </WrapPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Status" Width="Auto">
+                <DataGridTemplateColumn Header="Status" Width="140" MinWidth="135">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -238,11 +239,11 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="Auto">
+                <DataGridTemplateColumn Header="" Width="Auto" MinWidth="105">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,0,8,0">
-                                <Border Margin="0,0,6,0">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
+                                <Border Margin="0,2,6,2">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Visibility" Value="Collapsed" />
@@ -258,7 +259,7 @@
                                                Command="{Binding DataContext.RetryInteractiveCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}" />
                                 </Border>
-                                <Grid>
+                                <Grid Margin="0,2,0,2">
                                     <ui:Button Content="Ignore"
                                                Appearance="Secondary"
                                                Command="{Binding DataContext.IgnoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
@@ -270,7 +271,7 @@
                                                CommandParameter="{Binding}"
                                                Visibility="{Binding IsIgnored, Converter={StaticResource BoolToVisibility}}" />
                                 </Grid>
-                            </StackPanel>
+                            </WrapPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
