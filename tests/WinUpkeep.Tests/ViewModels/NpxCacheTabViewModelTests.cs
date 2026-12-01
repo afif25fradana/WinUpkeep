@@ -331,6 +331,107 @@ public sealed class NpxCacheTabViewModelTests
         Assert.Equal("cowsay@1.0.0, tsx@4.0.0", populatedItem.PackagesDisplay);
     }
 
+    [Fact]
+    public async Task EmptyStateMessage_TransitionsAcrossInitialBusyAndScannedStates()
+    {
+        var vm = CreateVm();
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        Assert.False(vm.HasScanned);
+        Assert.Equal("Click Scan to inspect the local npx cache.", vm.EmptyStateMessage);
+
+        vm.IsBusy = true;
+        Assert.Equal("Scanning npx cache...", vm.EmptyStateMessage);
+        Assert.Contains(nameof(NpxCacheTabViewModel.EmptyStateMessage), notified);
+
+        notified.Clear();
+        vm.IsBusy = false;
+        Assert.Equal("Click Scan to inspect the local npx cache.", vm.EmptyStateMessage);
+
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.True(vm.HasScanned);
+        Assert.Equal("No npx cache entries found", vm.EmptyStateMessage);
+        Assert.Contains(nameof(NpxCacheTabViewModel.HasScanned), notified);
+        Assert.Contains(nameof(NpxCacheTabViewModel.EmptyStateMessage), notified);
+    }
+
+    [Fact]
+    public async Task Scan_WhenInitialScanThrows_KeepsHasScannedFalseAndSetsErrorMessage()
+    {
+        var vm = new NpxCacheTabViewModel(new ThrowingNpxCacheService(), _settings, _log);
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.False(vm.HasScanned);
+        Assert.Equal("Cache scan failed: scan boom", vm.ErrorMessage);
+        Assert.Equal("Click Scan to inspect the local npx cache.", vm.EmptyStateMessage);
+    }
+
+    [Fact]
+    public async Task ErrorMessage_PopulatedOnFailuresAndClearedOnSubsequentOperations()
+    {
+        _cache.ScanResults.Add(TestData.Npx("bad", 1024));
+        _cache.DeleteStatuses["bad"] = NpxDeleteStatus.Failed;
+
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.Null(vm.ErrorMessage);
+
+        var row = vm.Items.Single();
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+        Assert.Equal("Cache entry could not be deleted.", vm.ErrorMessage);
+
+        // Null row guards must return early without clearing an existing inline error
+        await vm.DeleteItemCommand.ExecuteAsync(null);
+        Assert.Equal("Cache entry could not be deleted.", vm.ErrorMessage);
+        await vm.ToggleProtectedCommand.ExecuteAsync(null);
+        Assert.Equal("Cache entry could not be deleted.", vm.ErrorMessage);
+
+        await vm.ScanCommand.ExecuteAsync(null);
+        Assert.Null(vm.ErrorMessage);
+
+        _settings.NextUpdateException = new IOException("settings locked");
+        await vm.ToggleProtectedCommand.ExecuteAsync(vm.Items.Single());
+        Assert.Equal("Could not update protected status: settings locked", vm.ErrorMessage);
+
+        await vm.ToggleProtectedCommand.ExecuteAsync(vm.Items.Single());
+        Assert.Null(vm.ErrorMessage);
+
+        row = vm.Items.Single();
+        row.IsLockedByRunningProcess = true;
+        await vm.DeleteItemCommand.ExecuteAsync(row);
+        Assert.Equal($"Cache entry {row.Hash} is in use by a running process and cannot be deleted.", vm.ErrorMessage);
+
+        await vm.PruneCommand.ExecuteAsync(null);
+        Assert.Null(vm.ErrorMessage);
+
+        var throwingVm = new NpxCacheTabViewModel(new ThrowingNpxCacheService(), _settings, _log);
+        await throwingVm.PruneCommand.ExecuteAsync(null);
+        Assert.Equal("Prune failed: prune boom", throwingVm.ErrorMessage);
+
+        var unlockedRow = new NpxCacheItemViewModel(TestData.Npx("boom", 512));
+        await throwingVm.DeleteItemCommand.ExecuteAsync(unlockedRow);
+        Assert.Equal("Delete failed: delete boom", throwingVm.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task DeleteItem_RemovingLastItem_NotifiesEmptyStateMessage()
+    {
+        _cache.ScanResults.Add(TestData.Npx("only", 1024));
+        var vm = CreateVm();
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        await vm.DeleteItemCommand.ExecuteAsync(vm.Items.Single());
+
+        Assert.Empty(vm.Items);
+        Assert.Equal("No npx cache entries found", vm.EmptyStateMessage);
+        Assert.Contains(nameof(NpxCacheTabViewModel.EmptyStateMessage), notified);
+    }
+
     private sealed class ThrowingNpxCacheService : INpxCacheService
     {
         public Task<IReadOnlyList<NpxCacheItem>> ScanCacheAsync(CancellationToken ct = default) =>

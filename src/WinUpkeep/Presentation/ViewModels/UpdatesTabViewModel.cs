@@ -46,6 +46,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     internal Task? PendingRefresh { get; private set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
     [NotifyCanExecuteChangedFor(
         nameof(CheckUpdatesCommand),
         nameof(UpdateSelectedCommand),
@@ -58,6 +59,10 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     private bool _isBusy;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
+    private bool _hasScanned;
+
+    [ObservableProperty]
     private bool _showIgnored;
 
     [ObservableProperty]
@@ -67,7 +72,46 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     private bool _includeUnknown;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
     private string? _discoveryWarning;
+
+    public string EmptyStateMessage
+    {
+        get
+        {
+            if (IsBusy)
+            {
+                return "Checking for updates...";
+            }
+
+            if (!HasScanned)
+            {
+                return "Click Check Updates to scan for available updates.";
+            }
+
+            if (Packages.Count == 0 && !string.IsNullOrWhiteSpace(DiscoveryWarning))
+            {
+                return "Update discovery encountered errors. See the warning above or open the log.";
+            }
+
+            if (Packages.Count > 0 && VisiblePackages.Count == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(FilterText))
+                {
+                    return "No packages match the current filter.";
+                }
+
+                if (!ShowIgnored)
+                {
+                    return "All discovered updates are ignored. Toggle Show Ignored to view them.";
+                }
+
+                return "No matching updates found.";
+            }
+
+            return "Everything is up to date";
+        }
+    }
 
     public bool HasSelection => Packages.Any(p => p.IsSelected);
 
@@ -170,6 +214,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
                 ? null
                 : $"Some ecosystems could not be checked ({string.Join(", ", failedSources)}). See the log.";
 
+            HasScanned = true;
             ApplyFilter();
         }
         catch (OperationCanceledException)
@@ -539,6 +584,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
             VisiblePackages.Add(row);
         }
+
+        OnPropertyChanged(nameof(EmptyStateMessage));
     }
 
     private void SettleInstallingRows(PackageStatus status, string? message)
@@ -607,6 +654,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }
 
         RefreshHasSelection();
+        OnPropertyChanged(nameof(EmptyStateMessage));
     }
 
     private void Row_PropertyChanged(object? sender, PropertyChangedEventArgs e)

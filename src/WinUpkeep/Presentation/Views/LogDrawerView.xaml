@@ -12,7 +12,8 @@
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
     </UserControl.Resources>
 
-    <Border BorderThickness="0,1,0,0"
+    <Border MaxWidth="1400"
+            BorderThickness="0,1,0,0"
             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
             Padding="0,6,0,0">
         <Grid>
@@ -43,7 +44,7 @@
                 <TextBlock Grid.Column="1"
                            Margin="16,0"
                            VerticalAlignment="Center"
-                           Opacity="0.6"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            FontSize="11"
                            Text="stdout and stderr from discovery and upgrades." />
 
@@ -75,6 +76,11 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          VirtualizingStackPanel.IsVirtualizing="True"
                          VirtualizingStackPanel.VirtualizationMode="Recycling">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibilityText}" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <DockPanel Margin="0,1">

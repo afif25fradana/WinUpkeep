@@ -7,6 +7,27 @@
             <ResourceDictionary.MergedDictionaries>
                 <ui:ThemesDictionary Theme="Dark" />
                 <ui:ControlsDictionary />
+                <ResourceDictionary>
+                    <Style TargetType="{x:Type ui:Badge}" BasedOn="{StaticResource {x:Type ui:Badge}}">
+                        <Style.Triggers>
+                            <Trigger Property="Appearance" Value="Caution">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorDarkPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="Appearance" Value="Info">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorDarkPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="Appearance" Value="Success">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorDarkPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="Appearance" Value="Danger">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorDarkPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="Appearance" Value="Secondary">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ResourceDictionary>
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

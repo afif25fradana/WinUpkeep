@@ -25,11 +25,14 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _dialogService = dialogService;
+
+        Items.CollectionChanged += (_, _) => OnPropertyChanged(nameof(EmptyStateMessage));
     }
 
     public ObservableCollection<NpxCacheItemViewModel> Items { get; } = new();
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
     [NotifyCanExecuteChangedFor(
         nameof(ScanCommand),
         nameof(PruneCommand),
@@ -38,10 +41,23 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
     private bool _isBusy;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
+    private bool _hasScanned;
+
+    [ObservableProperty]
+    private string? _errorMessage;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(TotalSizeDisplay))]
     private long _totalSizeBytes;
 
     public string TotalSizeDisplay => NpxCacheItemViewModel.FormatSize(TotalSizeBytes);
+
+    public string EmptyStateMessage => IsBusy
+        ? "Scanning npx cache..."
+        : !HasScanned
+            ? "Click Scan to inspect the local npx cache."
+            : "No npx cache entries found";
 
     private bool CanRun => !IsBusy;
 
@@ -58,6 +74,7 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRun))]
     private async Task ScanAsync()
     {
+        ErrorMessage = null;
         IsBusy = true;
         try
         {
@@ -65,7 +82,9 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, $"Cache scan failed: {ex.Message}", IsError: true));
+            string message = $"Cache scan failed: {ex.Message}";
+            ErrorMessage = message;
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, message, IsError: true));
         }
         finally
         {
@@ -76,6 +95,7 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRun))]
     private async Task PruneAsync()
     {
+        ErrorMessage = null;
         IsBusy = true;
         try
         {
@@ -96,7 +116,9 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, $"Prune failed: {ex.Message}", IsError: true));
+            string message = $"Prune failed: {ex.Message}";
+            ErrorMessage = message;
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, message, IsError: true));
         }
         finally
         {
@@ -112,8 +134,11 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
             return;
         }
 
+        ErrorMessage = null;
+
         if (row.IsLockedByRunningProcess)
         {
+            ErrorMessage = $"Cache entry {row.Hash} is in use by a running process and cannot be deleted.";
             _log.Report(new OperationLogEvent(
                 DateTime.UtcNow,
                 row.Hash,
@@ -155,6 +180,7 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
                 case NpxDeleteStatus.LockedInUse:
                     row.IsLockedByRunningProcess = true;
                     row.IsSelected = false;
+                    ErrorMessage = $"Cache entry {row.Hash} is in use by a running process and cannot be deleted.";
                     break;
 
                 case NpxDeleteStatus.NotFound:
@@ -164,13 +190,17 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
                     break;
 
                 case NpxDeleteStatus.Failed:
-                    _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Hash, "Cache entry could not be deleted.", IsError: true));
+                    const string message = "Cache entry could not be deleted.";
+                    ErrorMessage = message;
+                    _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Hash, message, IsError: true));
                     break;
             }
         }
         catch (Exception ex)
         {
-            _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Hash, $"Delete failed: {ex.Message}", IsError: true));
+            string message = $"Delete failed: {ex.Message}";
+            ErrorMessage = message;
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, row.Hash, message, IsError: true));
         }
         finally
         {
@@ -186,6 +216,7 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
             return;
         }
 
+        ErrorMessage = null;
         bool targetProtected = !row.IsProtected;
 
         try
@@ -214,10 +245,12 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            string message = $"Could not update protected status: {ex.Message}";
+            ErrorMessage = message;
             _log.Report(new OperationLogEvent(
                 DateTime.UtcNow,
                 row.Hash,
-                $"Could not update protected status: {ex.Message}",
+                message,
                 IsError: true));
         }
     }
@@ -236,6 +269,7 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         }
 
         RecalculateTotal();
+        HasScanned = true;
     }
 
     private void RecalculateTotal() => TotalSizeBytes = Items.Sum(i => i.TotalSizeBytes);

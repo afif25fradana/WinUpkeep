@@ -15,7 +15,11 @@ public sealed partial class LogDrawerViewModel : ObservableObject
 
     public LogDrawerViewModel()
     {
-        Entries.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasEntries));
+        Entries.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasEntries));
+            ClearCommand.NotifyCanExecuteChanged();
+        };
     }
 
     public ObservableCollection<OperationLogEvent> Entries { get; } = new();
@@ -32,6 +36,6 @@ public sealed partial class LogDrawerViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(HasEntries))]
     private void Clear() => Entries.Clear();
 }

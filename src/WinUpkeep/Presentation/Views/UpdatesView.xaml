@@ -23,14 +23,8 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel Grid.Column="0" Orientation="Horizontal">
+        <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+            <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
                 <ui:Button Content="Check Updates"
                            Appearance="Primary"
                            MinWidth="118"
@@ -49,23 +43,30 @@
                            Command="{Binding CancelCommand}" />
             </StackPanel>
 
-            <ui:AutoSuggestBox Grid.Column="1"
-                               Margin="16,0"
-                               VerticalAlignment="Center"
-                               PlaceholderText="Filter by name or id"
-                               Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}">
-                <ui:AutoSuggestBox.Style>
-                    <Style TargetType="ui:AutoSuggestBox" BasedOn="{StaticResource {x:Type ui:AutoSuggestBox}}">
+            <ui:TextBox MinWidth="240"
+                        Width="260"
+                        Margin="0,0,12,6"
+                        VerticalAlignment="Center"
+                        IconPlacement="Right"
+                        ClearButtonEnabled="True"
+                        PlaceholderText="Filter by name or id"
+                        AutomationProperties.Name="Filter packages"
+                        Text="{Binding FilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                <ui:TextBox.Icon>
+                    <ui:SymbolIcon Symbol="Search24" />
+                </ui:TextBox.Icon>
+                <ui:TextBox.Style>
+                    <Style TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsBusy}" Value="True">
                                 <Setter Property="IsEnabled" Value="False" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </ui:AutoSuggestBox.Style>
-            </ui:AutoSuggestBox>
+                </ui:TextBox.Style>
+            </ui:TextBox>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
                 <StackPanel.Style>
                     <Style TargetType="StackPanel">
                         <Style.Triggers>
@@ -81,7 +82,7 @@
                                  Margin="16,0,0,0"
                                  IsChecked="{Binding IncludeUnknown, Mode=TwoWay}" />
             </StackPanel>
-        </Grid>
+        </WrapPanel>
 
         <Border Grid.Row="1" Margin="0,0,0,10">
             <Border.Style>
@@ -90,13 +91,18 @@
                         <DataTrigger Binding="{Binding DiscoveryWarning}" Value="{x:Null}">
                             <Setter Property="Visibility" Value="Collapsed" />
                         </DataTrigger>
+                        <DataTrigger Binding="{Binding DiscoveryWarning}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
                     </Style.Triggers>
                 </Style>
             </Border.Style>
             <ui:InfoBar Severity="Warning"
                         Title="Partial discovery"
                         Message="{Binding DiscoveryWarning}"
-                        IsClosable="False" />
+                        IsOpen="True"
+                        IsClosable="False"
+                        AutomationProperties.LiveSetting="Polite" />
         </Border>
 
         <ProgressBar Grid.Row="2"
@@ -120,15 +126,16 @@
                      HeadersVisibility="Column"
                      GridLinesVisibility="None"
                      MinRowHeight="46">
-            <ui:DataGrid.Resources>
-                <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+            <ui:DataGrid.RowStyle>
+                <Style TargetType="{x:Type DataGridRow}" BasedOn="{StaticResource DefaultDataGridRowStyle}">
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding IsIgnored}" Value="True">
-                            <Setter Property="Opacity" Value="0.45" />
+                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <Setter Property="FontStyle" Value="Italic" />
                         </DataTrigger>
                     </Style.Triggers>
                 </Style>
-            </ui:DataGrid.Resources>
+            </ui:DataGrid.RowStyle>
 
             <ui:DataGrid.Columns>
                 <DataGridTemplateColumn Width="44">
@@ -136,6 +143,7 @@
                         <DataTemplate>
                             <CheckBox HorizontalAlignment="Center"
                                       VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding Name, StringFormat='Select {0}'}"
                                       IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
                                 <CheckBox.Style>
                                     <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
@@ -151,7 +159,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Application" Width="*" MinWidth="180">
+                <DataGridTemplateColumn Header="Application" Width="*" MinWidth="145">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel VerticalAlignment="Center" Margin="11,4,8,4">
@@ -180,7 +188,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Source" Width="85" MinWidth="80">
+                <DataGridTemplateColumn Header="Source" Width="68" MinWidth="64">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -191,27 +199,33 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Version" Width="Auto" MinWidth="170" MaxWidth="260">
+                <DataGridTemplateColumn Header="Version" Width="Auto" MinWidth="135" MaxWidth="150">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
                                        Margin="11,0,8,0"
                                        TextTrimming="CharacterEllipsis">
                                 <TextBlock.ToolTip>
-                                    <MultiBinding StringFormat="{}{0} → {1}">
-                                        <Binding Path="InstalledVersion" />
-                                        <Binding Path="AvailableVersion" />
-                                    </MultiBinding>
+                                    <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                        <TextBlock>
+                                            <TextBlock.Text>
+                                                <MultiBinding StringFormat="{}{0} → {1}">
+                                                    <Binding Path="InstalledVersion" />
+                                                    <Binding Path="AvailableVersion" />
+                                                </MultiBinding>
+                                            </TextBlock.Text>
+                                        </TextBlock>
+                                    </ToolTip>
                                 </TextBlock.ToolTip>
                                 <Run Text="{Binding InstalledVersion, Mode=OneWay}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                <Run Text="  →  " Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                <Run Text="  →  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                 <Run Text="{Binding AvailableVersion, Mode=OneWay}" FontWeight="SemiBold" />
                             </TextBlock>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Notices" Width="Auto" MinWidth="80">
+                <DataGridTemplateColumn Header="Notices" Width="128" MinWidth="128">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
@@ -219,7 +233,7 @@
                                           Appearance="Caution"
                                           Margin="0,2,6,2"
                                           Visibility="{Binding IsMajorUpdate, Converter={StaticResource BoolToVisibility}}" />
-                                <ui:Badge Content="Manual / Self-Updating"
+                                <ui:Badge Content="Manual"
                                           Appearance="Info"
                                           Margin="0,2,0,2"
                                           Visibility="{Binding ShowManualBadge, Converter={StaticResource BoolToVisibility}}" />
@@ -228,7 +242,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="Status" Width="140" MinWidth="135">
+                <DataGridTemplateColumn Header="Status" Width="115" MinWidth="115">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
@@ -239,7 +253,7 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
 
-                <DataGridTemplateColumn Header="" Width="Auto" MinWidth="105">
+                <DataGridTemplateColumn Header="" Width="150" MinWidth="150">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="11,4,8,4">
@@ -256,17 +270,20 @@
                                     </Border.Style>
                                     <ui:Button Content="Retry Interactive"
                                                Appearance="Secondary"
+                                               AutomationProperties.Name="{Binding Name, StringFormat='Retry interactive update for {0}'}"
                                                Command="{Binding DataContext.RetryInteractiveCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}" />
                                 </Border>
                                 <Grid Margin="0,2,0,2">
                                     <ui:Button Content="Ignore"
                                                Appearance="Secondary"
+                                               AutomationProperties.Name="{Binding Name, StringFormat='Ignore {0}'}"
                                                Command="{Binding DataContext.IgnoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}"
                                                Visibility="{Binding IsIgnored, Converter={StaticResource InverseBoolToVisibility}}" />
                                     <ui:Button Content="Unignore"
                                                Appearance="Secondary"
+                                               AutomationProperties.Name="{Binding Name, StringFormat='Unignore {0}'}"
                                                Command="{Binding DataContext.UnignoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                CommandParameter="{Binding}"
                                                Visibility="{Binding IsIgnored, Converter={StaticResource BoolToVisibility}}" />
@@ -282,17 +299,14 @@
                    HorizontalAlignment="Center"
                    VerticalAlignment="Center"
                    IsHitTestVisible="False"
-                   Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                   Text="{Binding EmptyStateMessage}">
             <TextBlock.Style>
                 <Style TargetType="TextBlock">
                     <Setter Property="Visibility" Value="Collapsed" />
-                    <Setter Property="Text" Value="Everything is up to date" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding VisiblePackages.Count}" Value="0">
                             <Setter Property="Visibility" Value="Visible" />
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                            <Setter Property="Text" Value="Checking for updates..." />
                         </DataTrigger>
                     </Style.Triggers>
                 </Style>

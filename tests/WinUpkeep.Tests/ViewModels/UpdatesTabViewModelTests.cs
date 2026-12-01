@@ -1238,4 +1238,103 @@ public sealed class UpdatesTabViewModelTests
         vm.CancelActiveOperation();
         Assert.False(vm.IsBusy);
     }
+
+    [Fact]
+    public async Task EmptyStateMessage_TracksBeforeScanBusyAndCleanEmptyScan()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { WinGetDiscovery() });
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        Assert.False(vm.HasScanned);
+        Assert.Equal("Click Check Updates to scan for available updates.", vm.EmptyStateMessage);
+
+        vm.IsBusy = true;
+        Assert.Equal("Checking for updates...", vm.EmptyStateMessage);
+        Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
+
+        notified.Clear();
+        vm.IsBusy = false;
+        Assert.Equal("Click Check Updates to scan for available updates.", vm.EmptyStateMessage);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.True(vm.HasScanned);
+        Assert.Equal("Everything is up to date", vm.EmptyStateMessage);
+        Assert.Contains(nameof(UpdatesTabViewModel.HasScanned), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
+    }
+
+    [Fact]
+    public async Task CheckUpdates_WhenInitialScanCancelled_LeavesHasScannedFalse()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discovery = new BlockingDiscoveryService(PackageSource.WinGet, started);
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[] { discovery });
+
+        var checkTask = vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.CancelCommand.Execute(null);
+        await checkTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.HasScanned);
+        Assert.Equal("Click Check Updates to scan for available updates.", vm.EmptyStateMessage);
+    }
+
+    [Fact]
+    public async Task EmptyStateMessage_WhenDiscoveryFailsWithNoPackages_ShowsWarningMessage()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            new FakeUpdateDiscoveryService(PackageSource.WinGet, _ => throw new InvalidOperationException("winget failed"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        Assert.True(vm.HasScanned);
+        Assert.Empty(vm.Packages);
+        Assert.False(string.IsNullOrWhiteSpace(vm.DiscoveryWarning));
+        Assert.Equal("Update discovery encountered errors. See the warning above or open the log.", vm.EmptyStateMessage);
+    }
+
+    [Fact]
+    public async Task EmptyStateMessage_DistinguishesFilterIgnoredAndShowIgnoredEdgeCases()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Git.Git" }));
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[] { WinGetDiscovery(TestData.WinGet("Git.Git")) },
+            settings: settings);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        Assert.Single(vm.Packages);
+        Assert.Empty(vm.VisiblePackages);
+        Assert.Equal("All discovered updates are ignored. Toggle Show Ignored to view them.", vm.EmptyStateMessage);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        vm.FilterText = "no-such-pkg";
+        Assert.Equal("No packages match the current filter.", vm.EmptyStateMessage);
+        Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
+
+        notified.Clear();
+        vm.FilterText = string.Empty;
+        vm.ShowIgnored = true;
+        Assert.Single(vm.VisiblePackages);
+        Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
+
+        vm.VisiblePackages.Clear();
+        Assert.Equal("No matching updates found.", vm.EmptyStateMessage);
+
+        notified.Clear();
+        vm.Packages.Clear();
+        Assert.Equal("Everything is up to date", vm.EmptyStateMessage);
+        Assert.Contains(nameof(UpdatesTabViewModel.EmptyStateMessage), notified);
+    }
 }
