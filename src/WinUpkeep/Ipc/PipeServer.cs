@@ -3,6 +3,7 @@ namespace WinUpkeep.Ipc;
 using System.Buffers.Text;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.Pipes;
 using System.Reflection;
@@ -174,7 +175,7 @@ public sealed class PipeServer : IElevatedExecutionService
 
         if (string.Equals(Path.GetFileNameWithoutExtension(executablePath), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            string? appDll = entryAssemblyPath ?? Assembly.GetEntryAssembly()?.Location;
+            string? appDll = entryAssemblyPath ?? GetEntryAssemblyLocation();
             if (string.IsNullOrWhiteSpace(appDll))
             {
                 throw new InvalidOperationException("Cannot launch elevated worker via dotnet host without an entry assembly path.");
@@ -190,6 +191,12 @@ public sealed class PipeServer : IElevatedExecutionService
         psi.ArgumentList.Add(authToken);
         return psi;
     }
+
+    [UnconditionalSuppressMessage(
+        "SingleFile",
+        "IL3000:Avoid accessing Assembly file path when publishing as a single file",
+        Justification = "Only invoked when launched via the dotnet CLI host; single-file apphost uses Environment.ProcessPath directly.")]
+    private static string? GetEntryAssemblyLocation() => Assembly.GetEntryAssembly()?.Location;
 
     private static LaunchedWorkerProcess StartElevatedWorkerProcess(
         string executablePath,

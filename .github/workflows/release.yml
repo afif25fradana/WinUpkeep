@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer version without leading v (for dry-run packaging)'
+        required: false
+        type: string
+        default: '0.0.0-dryrun.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      archive_name: ${{ steps.meta.outputs.archive_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Validate and parse SemVer
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $raw = if ($env:EVENT_NAME -eq 'push') { $env:REF_NAME } else { $env:INPUT_VERSION }
+          $version = $raw -replace '^v', ''
+          $pattern = '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\z'
+          if ($version -notmatch $pattern) {
+            Write-Error "Invalid SemVer version '$raw' (normalized '$version')."
+            exit 1
+          }
+          $isPrerelease = if (-not [string]::IsNullOrEmpty($Matches[4])) { 'true' } else { 'false' }
+          $archiveName = "WinUpkeep-$version-win-x64-portable.zip"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_name=$archiveName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore solution
+        run: dotnet restore WinUpkeep.slnx
+
+      - name: Build solution
+        run: dotnet build WinUpkeep.slnx --configuration Release --no-restore -p:TreatWarningsAsErrors=true
+
+      - name: Test solution
+        run: dotnet test WinUpkeep.slnx --configuration Release --no-build
+
+      - name: Restore portable target
+        run: dotnet restore src/WinUpkeep/WinUpkeep.csproj -r win-x64
+
+      - name: Publish single-file executable
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          dotnet publish src/WinUpkeep/WinUpkeep.csproj `
+            --configuration Release `
+            --no-restore `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:TreatWarningsAsErrors=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:CopyOutputSymbolsToPublishDirectory=false `
+            -p:Version="$env:RELEASE_VERSION" `
+            --output publish
+
+      - name: Verify publish output and package zip
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = 'publish/WinUpkeep.exe'
+          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw "Missing published executable: $exePath"
+          }
+
+          $pdbs = @(Get-ChildItem -Path 'publish' -Filter '*.pdb' -Recurse -File)
+          if ($pdbs.Count -ne 0) {
+            throw "Unexpected PDB files in publish directory: $($pdbs.FullName -join ', ')"
+          }
+
+          $productVersion = (Get-Item -LiteralPath $exePath).VersionInfo.ProductVersion
+          if ([string]::IsNullOrEmpty($productVersion) -or -not $productVersion.StartsWith($env:RELEASE_VERSION, [System.StringComparison]::Ordinal)) {
+            throw "ProductVersion '$productVersion' does not start with '$($env:RELEASE_VERSION)'."
+          }
+
+          $stageDir = 'stage'
+          $distDir = 'dist'
+          if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+          if (Test-Path -LiteralPath $distDir) { Remove-Item -LiteralPath $distDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $stageDir, $distDir | Out-Null
+
+          Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir 'WinUpkeep.exe')
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stageDir 'LICENSE')
+
+          $archiveName = $env:ARCHIVE_NAME
+          $zipPath = Join-Path $distDir $archiveName
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipFullPath = (Resolve-Path -LiteralPath $zipPath).Path
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipFullPath)
+          try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+          }
+          finally {
+            $zip.Dispose()
+          }
+
+          $expected = @('LICENSE', 'WinUpkeep.exe')
+          if (($entries -join ',') -ne ($expected -join ',')) {
+            throw "Unexpected zip root entries: $($entries -join ', ')"
+          }
+
+          $hash = (Get-FileHash -LiteralPath $zipFullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path (Resolve-Path -LiteralPath $distDir).Path 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($sumsPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-win-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download portable artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-win-x64
+          path: dist
+
+      - name: Verify release artifacts
+        env:
+          ARCHIVE_NAME: ${{ needs.package.outputs.archive_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archivePath = Join-Path 'dist' $env:ARCHIVE_NAME
+          $sumsPath = Join-Path 'dist' 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
+            throw "Missing archive: $archivePath"
+          }
+          if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
+            throw "Missing checksums file: $sumsPath"
+          }
+
+          $expectedLine = ((Get-Content -LiteralPath $sumsPath -Raw) -replace "`r?`n$", '')
+          $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedFormat = "$actualHash  $($env:ARCHIVE_NAME)"
+          if ($expectedLine -ne $expectedFormat) {
+            throw "Checksum mismatch. Expected '$expectedFormat', got '$expectedLine'."
+          }
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          ARCHIVE_NAME: ${{ needs.package.outputs.archive_name }}
+          IS_PRERELEASE: ${{ needs.package.outputs.is_prerelease }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archivePath = Join-Path 'dist' $env:ARCHIVE_NAME
+          $sumsPath = Join-Path 'dist' 'SHA256SUMS.txt'
+          $ghArgs = @(
+            'release', 'create', $env:RELEASE_TAG,
+            $archivePath, $sumsPath,
+            '--draft',
+            '--verify-tag',
+            '--generate-notes',
+            '--title', $env:RELEASE_TAG
+          )
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $ghArgs += '--prerelease'
+          }
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }

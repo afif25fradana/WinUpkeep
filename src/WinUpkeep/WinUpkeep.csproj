@@ -12,6 +12,12 @@
     <RootNamespace>WinUpkeep</RootNamespace>
     <AssemblyName>WinUpkeep</AssemblyName>
     <ApplicationIcon>Assets\winupkeep.ico</ApplicationIcon>
+    <Product>WinUpkeep</Product>
+    <Authors>Afif Fradana</Authors>
+    <Company>Afif Fradana</Company>
+    <Description>Windows 11 desktop package and cache manager for WinGet and npm/npx.</Description>
+    <Copyright>Copyright (c) 2026 Afif Fradana</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
