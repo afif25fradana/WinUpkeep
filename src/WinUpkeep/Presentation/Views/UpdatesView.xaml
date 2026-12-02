@@ -60,6 +60,7 @@
                            VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           Typography.NumeralAlignment="Tabular"
                            Text="{Binding SelectionSummary}">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
@@ -275,10 +276,11 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0"
                                            VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis">
+                                           TextTrimming="CharacterEllipsis"
+                                           Typography.NumeralAlignment="Tabular">
                                     <TextBlock.ToolTip>
                                         <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                            <TextBlock>
+                                            <TextBlock Typography.NumeralAlignment="Tabular">
                                                 <TextBlock.Text>
                                                     <MultiBinding StringFormat="{}{0} → {1}">
                                                         <Binding Path="InstalledVersion" />

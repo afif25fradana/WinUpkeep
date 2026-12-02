@@ -1,13 +1,24 @@
 namespace WinUpkeep.Tests;
 
+using System.Collections;
 using System.IO;
+using System.Resources;
+using System.Runtime.ExceptionServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
 using WinUpkeep.Presentation.ViewModels;
+using WinUpkeep.Presentation.Views;
 using WinUpkeep.Tests.Fakes;
+using Wpf.Ui.Markup;
 using Xunit;
 
 public sealed class AppStartupTests
@@ -347,5 +358,211 @@ public sealed class AppStartupTests
 
         public Task<AppSettings> UpdateAsync(Func<AppSettings, AppSettings> mutator, CancellationToken ct = default) =>
             Task.FromResult(mutator(new AppSettings()));
+    }
+
+    private static readonly object StaLock = new();
+    private static Dispatcher? _staDispatcher;
+
+    private static T RunOnStaThread<T>(Func<T> action)
+    {
+        Dispatcher dispatcher;
+        lock (StaLock)
+        {
+            if (_staDispatcher is null)
+            {
+                using var ready = new ManualResetEventSlim(false);
+                Dispatcher? created = null;
+                var thread = new Thread(() =>
+                {
+                    created = Dispatcher.CurrentDispatcher;
+                    ready.Set();
+                    Dispatcher.Run();
+                })
+                {
+                    IsBackground = true
+                };
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+                ready.Wait();
+                _staDispatcher = created!;
+            }
+
+            dispatcher = _staDispatcher;
+        }
+
+        Exception? caught = null;
+        T? result = default;
+        dispatcher.Invoke(() =>
+        {
+            try
+            {
+                result = action();
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+        });
+
+        if (caught is not null)
+        {
+            ExceptionDispatchInfo.Capture(caught).Throw();
+        }
+
+        return result!;
+    }
+
+    private static App EnsureAppLoaded()
+    {
+        if (Application.Current is App existing)
+        {
+            return existing;
+        }
+
+        var app = new App();
+        app.InitializeComponent();
+        return app;
+    }
+
+    [Fact]
+    public void EmbeddedAppIcon_ContainsFive32BppFrames()
+    {
+        using var resourceStream = typeof(App).Assembly.GetManifestResourceStream("WinUpkeep.g.resources");
+        Assert.NotNull(resourceStream);
+
+        using var reader = new ResourceReader(resourceStream);
+        Stream? icoStream = null;
+        foreach (DictionaryEntry entry in reader)
+        {
+            if (entry.Key is string key && string.Equals(key, "assets/winupkeep.ico", StringComparison.OrdinalIgnoreCase))
+            {
+                if (entry.Value is Stream rawStream)
+                {
+                    var buffer = new MemoryStream();
+                    rawStream.CopyTo(buffer);
+                    buffer.Position = 0;
+                    icoStream = buffer;
+                }
+                break;
+            }
+        }
+
+        Assert.NotNull(icoStream);
+        using (icoStream)
+        {
+            var decoder = new IconBitmapDecoder(
+                icoStream,
+                BitmapCreateOptions.PreservePixelFormat,
+                BitmapCacheOption.OnLoad);
+
+            Assert.Equal(5, decoder.Frames.Count);
+            var widths = decoder.Frames.Select(f => f.PixelWidth).OrderBy(w => w).ToArray();
+            Assert.Equal(new[] { 16, 24, 32, 48, 256 }, widths);
+            Assert.All(decoder.Frames, frame =>
+            {
+                Assert.Equal(frame.PixelWidth, frame.PixelHeight);
+                Assert.Equal(32, frame.Format.BitsPerPixel);
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData(1.0, 16)]
+    [InlineData(1.25, 24)]
+    [InlineData(1.5, 24)]
+    [InlineData(2.0, 32)]
+    [InlineData(20.0, 256)]
+    [InlineData(0.0, 16)]
+    [InlineData(double.NaN, 16)]
+    public void SelectTitleBarIconFrame_SelectsSmallestFrameAtOrAboveTargetDpiOrLargestFallback(double dpiScaleX, int expectedPixelWidth)
+    {
+        var frames = new[] { 256, 16, 48, 24, 32 }
+            .Select(size => BitmapFrame.Create(BitmapSource.Create(
+                size,
+                size,
+                96,
+                96,
+                PixelFormats.Bgra32,
+                null,
+                new byte[size * size * 4],
+                size * 4)))
+            .ToArray();
+
+        var selected = MainWindow.SelectTitleBarIconFrame(frames, dpiScaleX);
+        Assert.Equal(expectedPixelWidth, selected.PixelWidth);
+    }
+
+    [Fact]
+    public void SelectTitleBarIconFrame_NullOrEmptyFrames_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => MainWindow.SelectTitleBarIconFrame(null!, 1.0));
+        Assert.Throws<ArgumentException>(() => MainWindow.SelectTitleBarIconFrame(Array.Empty<BitmapFrame>(), 1.0));
+    }
+
+    [Fact]
+    public void AppResources_ToolTipStyleInheritsControlsDictionaryAndSetsVariableFont()
+    {
+        RunOnStaThread(() =>
+        {
+            var app = EnsureAppLoaded();
+
+            var controlsDict = Assert.Single(app.Resources.MergedDictionaries.OfType<ControlsDictionary>());
+            Assert.True(controlsDict.Contains(typeof(ToolTip)));
+
+            var localDict = Assert.Single(
+                app.Resources.MergedDictionaries,
+                d => d is not ThemesDictionary && d is not ControlsDictionary);
+            var style = Assert.IsType<Style>(localDict[typeof(ToolTip)]);
+            Assert.NotNull(style.BasedOn);
+            Assert.NotNull(style.BasedOn.BasedOn);
+
+            var fontSetter = style.Setters
+                .OfType<Setter>()
+                .FirstOrDefault(s => s.Property == Control.FontFamilyProperty);
+            Assert.NotNull(fontSetter);
+
+            var fontFamily = Assert.IsType<FontFamily>(fontSetter.Value);
+            Assert.Equal("Segoe UI Variable Text, Segoe UI", fontFamily.Source);
+
+            var toolTip = new ToolTip { Content = "1.0.0 -> 2.0.0" };
+            Assert.Same(style, toolTip.TryFindResource(typeof(ToolTip)));
+            return true;
+        });
+    }
+
+    [Fact]
+    public void TabularNumeralAlignment_EqualizesDigitWidths()
+    {
+        var (tabular11111, tabular88888, normal11111, normal88888, hasVariableText) = RunOnStaThread(() =>
+        {
+            bool variableInstalled = Fonts.SystemFontFamilies.Any(
+                f => string.Equals(f.Source, "Segoe UI Variable Text", StringComparison.OrdinalIgnoreCase));
+
+            static double Measure(string text, FontNumeralAlignment alignment)
+            {
+                var tb = new TextBlock
+                {
+                    FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+                    FontSize = 14,
+                    Text = text
+                };
+                Typography.SetNumeralAlignment(tb, alignment);
+                tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                return tb.DesiredSize.Width;
+            }
+
+            return (
+                Measure("11111", FontNumeralAlignment.Tabular),
+                Measure("88888", FontNumeralAlignment.Tabular),
+                Measure("11111", FontNumeralAlignment.Normal),
+                Measure("88888", FontNumeralAlignment.Normal),
+                variableInstalled);
+        });
+
+        Assert.Equal(tabular88888, tabular11111, precision: 2);
+        if (hasVariableText)
+        {
+            Assert.True(normal11111 < normal88888);
+        }
     }
 }

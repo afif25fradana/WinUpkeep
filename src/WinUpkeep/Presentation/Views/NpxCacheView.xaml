@@ -52,6 +52,7 @@
                 <TextBlock Margin="6,0,0,0"
                            Text="{Binding TotalSizeDisplay}"
                            FontWeight="SemiBold"
+                           Typography.NumeralAlignment="Tabular"
                            VerticalAlignment="Center" />
             </StackPanel>
         </Grid>
@@ -142,6 +143,7 @@
                                        HorizontalAlignment="Right"
                                        TextAlignment="Right"
                                        Margin="8,0,12,0"
+                                       Typography.NumeralAlignment="Tabular"
                                        Text="{Binding TotalSizeDisplay}" />
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
@@ -152,6 +154,7 @@
                         <DataTemplate>
                             <TextBlock VerticalAlignment="Center"
                                        Margin="11,0,8,0"
+                                       Typography.NumeralAlignment="Tabular"
                                        Text="{Binding LastAccessedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm}}"
                                        Opacity="0.8" />
                         </DataTemplate>

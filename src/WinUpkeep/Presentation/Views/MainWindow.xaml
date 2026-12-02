@@ -6,6 +6,8 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:views="clr-namespace:WinUpkeep.Presentation.Views"
                  Title="WinUpkeep"
+                 Icon="pack://application:,,,/WinUpkeep;component/Assets/winupkeep.ico"
+                 FontFamily="Segoe UI Variable Text, Segoe UI"
                  Width="1120"
                  Height="740"
                  MinWidth="860"
@@ -23,7 +25,15 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="WinUpkeep" />
+        <ui:TitleBar Grid.Row="0" Title="WinUpkeep">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon x:Name="TitleBarIcon"
+                              Width="16"
+                              Height="16"
+                              RenderOptions.BitmapScalingMode="HighQuality"
+                              Source="pack://application:,,,/WinUpkeep;component/Assets/winupkeep.ico" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
         <TabControl Grid.Row="1"
                     MaxWidth="1400"

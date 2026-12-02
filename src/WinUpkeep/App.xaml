@@ -28,6 +28,10 @@
                         </Style.Triggers>
                     </Style>
 
+                    <Style TargetType="{x:Type ToolTip}" BasedOn="{StaticResource {x:Type ToolTip}}">
+                        <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+                    </Style>
+
                     <Style x:Key="FluentPivotTabControlStyle" TargetType="{x:Type TabControl}">
                         <Setter Property="OverridesDefaultStyle" Value="True" />
                         <Setter Property="Background" Value="Transparent" />

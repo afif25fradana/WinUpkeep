@@ -11,7 +11,12 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RootNamespace>WinUpkeep</RootNamespace>
     <AssemblyName>WinUpkeep</AssemblyName>
+    <ApplicationIcon>Assets\winupkeep.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\winupkeep.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
