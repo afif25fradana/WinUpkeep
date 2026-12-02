@@ -8,6 +8,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -18,6 +19,7 @@ using WinUpkeep.Core.Services;
 using WinUpkeep.Presentation.ViewModels;
 using WinUpkeep.Presentation.Views;
 using WinUpkeep.Tests.Fakes;
+using Wpf.Ui.Appearance;
 using Wpf.Ui.Markup;
 using Xunit;
 
@@ -563,6 +565,162 @@ public sealed class AppStartupTests
         if (hasVariableText)
         {
             Assert.True(normal11111 < normal88888);
+        }
+    }
+
+    [Theory]
+    [InlineData(ApplicationTheme.Dark)]
+    [InlineData(ApplicationTheme.Light)]
+    public void CustomDataGridColumnHeaders_MatchDefaultFluentHeaderStyle(ApplicationTheme theme)
+    {
+        var result =
+            RunOnStaThread(() =>
+            {
+                var app = EnsureAppLoaded();
+                var defaultHeaderStyle = Assert.IsType<Style>(app.TryFindResource("DefaultDataGridColumnHeaderStyle"));
+                var originalThemesDict = app.Resources.MergedDictionaries.OfType<ThemesDictionary>().FirstOrDefault();
+
+                try
+                {
+                    var updatesView = new UpdatesView();
+                    var npxView = new NpxCacheView();
+
+                    if (theme == ApplicationTheme.Light)
+                    {
+                        var lightUri = new Uri("pack://application:,,,/Wpf.Ui;component/Resources/Theme/Light.xaml");
+                        updatesView.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = lightUri });
+                        npxView.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = lightUri });
+                    }
+
+                    updatesView.Measure(new Size(1000, 600));
+                    updatesView.Arrange(new Rect(0, 0, 1000, 600));
+                    updatesView.UpdateLayout();
+
+                    npxView.Measure(new Size(1000, 600));
+                    npxView.Arrange(new Rect(0, 0, 1000, 600));
+                    npxView.UpdateLayout();
+
+                    var updatesGrid = FindVisualDescendant<Wpf.Ui.Controls.DataGrid>(updatesView)
+                        ?? throw new InvalidOperationException("DataGrid not found in UpdatesView.");
+                    var npxGrid = FindVisualDescendant<Wpf.Ui.Controls.DataGrid>(npxView)
+                        ?? throw new InvalidOperationException("DataGrid not found in NpxCacheView.");
+
+                    var updatesHeaders = FindVisualDescendants<DataGridColumnHeader>(updatesGrid)
+                        .Where(h => h.Column is not null)
+                        .OrderBy(h => h.Column.DisplayIndex)
+                        .ToList();
+                    var npxHeaders = FindVisualDescendants<DataGridColumnHeader>(npxGrid)
+                        .Where(h => h.Column is not null)
+                        .OrderBy(h => h.Column.DisplayIndex)
+                        .ToList();
+
+                    Assert.True(updatesHeaders.Count >= 2, $"Expected >=2 UpdatesView column headers, found {updatesHeaders.Count}.");
+                    Assert.True(npxHeaders.Count >= 2, $"Expected >=2 NpxCacheView column headers, found {npxHeaders.Count}.");
+
+                    var u0 = updatesHeaders[0];
+                    var u1 = updatesHeaders[1];
+                    var n0 = npxHeaders[0];
+                    var n1 = npxHeaders[1];
+
+                    u0.ApplyTemplate();
+                    u1.ApplyTemplate();
+                    n0.ApplyTemplate();
+                    n1.ApplyTemplate();
+
+                    static bool HasAeroHeaderBorder(DataGridColumnHeader header) =>
+                        FindVisualDescendants<DependencyObject>(header)
+                            .Any(d => string.Equals(d.GetType().FullName, "Microsoft.Windows.Themes.DataGridHeaderBorder", StringComparison.Ordinal));
+
+                    return (
+                        U0Bg: u0.Background?.ToString() ?? "<null>",
+                        U1Bg: u1.Background?.ToString() ?? "<null>",
+                        U0InnerBg: FindVisualDescendant<Border>(u0)?.Background?.ToString() ?? "<null>",
+                        U1InnerBg: FindVisualDescendant<Border>(u1)?.Background?.ToString() ?? "<null>",
+                        U0Border: u0.BorderThickness,
+                        U0Padding: u0.Padding,
+                        U0HAlign: u0.HorizontalContentAlignment,
+                        U0VAlign: u0.VerticalContentAlignment,
+                        U0TextBrush: u0.TryFindResource("TextFillColorPrimaryBrush")?.ToString() ?? "<null>",
+                        U0BasedOnDefault: ReferenceEquals(u0.Style?.BasedOn, defaultHeaderStyle),
+                        U0SameTemplate: ReferenceEquals(u0.Template, u1.Template),
+                        U0Aero: HasAeroHeaderBorder(u0),
+                        N1Bg: n1.Background?.ToString() ?? "<null>",
+                        N0Bg: n0.Background?.ToString() ?? "<null>",
+                        N1InnerBg: FindVisualDescendant<Border>(n1)?.Background?.ToString() ?? "<null>",
+                        N0InnerBg: FindVisualDescendant<Border>(n0)?.Background?.ToString() ?? "<null>",
+                        N1Border: n1.BorderThickness,
+                        N1Padding: n1.Padding,
+                        N1HAlign: n1.HorizontalContentAlignment,
+                        N1TextBrush: n1.TryFindResource("TextFillColorPrimaryBrush")?.ToString() ?? "<null>",
+                        N1BasedOnDefault: ReferenceEquals(n1.Style?.BasedOn, defaultHeaderStyle),
+                        N1SameTemplate: ReferenceEquals(n1.Template, n0.Template),
+                        N1Aero: HasAeroHeaderBorder(n1));
+                }
+                finally
+                {
+                    var frame = new DispatcherFrame();
+                    Dispatcher.CurrentDispatcher.BeginInvoke(
+                        DispatcherPriority.ApplicationIdle,
+                        new Action(() => frame.Continue = false));
+                    Dispatcher.PushFrame(frame);
+
+                    if (originalThemesDict is not null &&
+                        app.Resources.MergedDictionaries.Count > 0 &&
+                        !ReferenceEquals(app.Resources.MergedDictionaries[0], originalThemesDict))
+                    {
+                        app.Resources.MergedDictionaries[0] = originalThemesDict;
+                    }
+                }
+            });
+
+        string expectedTextBrush = theme == ApplicationTheme.Dark ? "#FFFFFFFF" : "#E4000000";
+
+        Assert.False(result.U0Aero, $"Theme={theme}: UpdatesView selection column header fell back to Aero2 DataGridHeaderBorder.");
+        Assert.True(result.U0BasedOnDefault, $"Theme={theme}: UpdatesView selection column header style must inherit from DefaultDataGridColumnHeaderStyle.");
+        Assert.True(result.U0SameTemplate, $"Theme={theme}: UpdatesView selection column header template must match Fluent column header template.");
+        Assert.Equal("#00FFFFFF", result.U0Bg);
+        Assert.Equal(result.U1Bg, result.U0Bg);
+        Assert.Equal("#00FFFFFF", result.U0InnerBg);
+        Assert.Equal(result.U1InnerBg, result.U0InnerBg);
+        Assert.Equal(new Thickness(0), result.U0Border);
+        Assert.Equal(new Thickness(0), result.U0Padding);
+        Assert.Equal(HorizontalAlignment.Center, result.U0HAlign);
+        Assert.Equal(VerticalAlignment.Center, result.U0VAlign);
+        Assert.Equal(expectedTextBrush, result.U0TextBrush);
+
+        Assert.False(result.N1Aero, $"Theme={theme}: NpxCacheView Size column header fell back to Aero2 DataGridHeaderBorder.");
+        Assert.True(result.N1BasedOnDefault, $"Theme={theme}: NpxCacheView Size column header style must inherit from DefaultDataGridColumnHeaderStyle.");
+        Assert.True(result.N1SameTemplate, $"Theme={theme}: NpxCacheView Size column header template must match Fluent column header template.");
+        Assert.Equal("#00FFFFFF", result.N1Bg);
+        Assert.Equal(result.N0Bg, result.N1Bg);
+        Assert.Equal("#00FFFFFF", result.N1InnerBg);
+        Assert.Equal(result.N0InnerBg, result.N1InnerBg);
+        Assert.Equal(new Thickness(0), result.N1Border);
+        Assert.Equal(new Thickness(13, 0, 12, 0), result.N1Padding);
+        Assert.Equal(HorizontalAlignment.Right, result.N1HAlign);
+        Assert.Equal(expectedTextBrush, result.N1TextBrush);
+    }
+
+    private static T? FindVisualDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        return FindVisualDescendants<T>(root).FirstOrDefault();
+    }
+
+    private static IEnumerable<T> FindVisualDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var nested in FindVisualDescendants<T>(child))
+            {
+                yield return nested;
+            }
         }
     }
 }

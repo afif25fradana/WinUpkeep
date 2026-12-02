@@ -133,7 +133,9 @@
 
                 <DataGridTemplateColumn Header="Size" Width="92" MinWidth="88">
                     <DataGridTemplateColumn.HeaderStyle>
-                        <Style TargetType="{x:Type DataGridColumnHeader}" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                        <Style TargetType="{x:Type DataGridColumnHeader}" BasedOn="{StaticResource DefaultDataGridColumnHeaderStyle}">
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Padding" Value="13,0,12,0" />
                             <Setter Property="HorizontalContentAlignment" Value="Right" />
                         </Style>
                     </DataGridTemplateColumn.HeaderStyle>
