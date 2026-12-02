@@ -4,12 +4,14 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:conv="clr-namespace:WinUpkeep.Presentation.Converters"
              mc:Ignorable="d"
              d:DesignHeight="200"
              d:DesignWidth="1000">
 
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVisibility" />
     </UserControl.Resources>
 
     <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
@@ -44,6 +46,7 @@
                         <ToggleButton.Style>
                             <Style TargetType="ToggleButton">
                                 <Setter Property="OverridesDefaultStyle" Value="True" />
+                                <Setter Property="AutomationProperties.ItemStatus" Value="No log entries" />
                                 <Setter Property="Template">
                                     <Setter.Value>
                                         <ControlTemplate TargetType="ToggleButton">
@@ -73,6 +76,11 @@
                                         </ControlTemplate>
                                     </Setter.Value>
                                 </Setter>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasEntries}" Value="True">
+                                        <Setter Property="AutomationProperties.ItemStatus" Value="Contains log entries" />
+                                    </DataTrigger>
+                                </Style.Triggers>
                             </Style>
                         </ToggleButton.Style>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -111,10 +119,18 @@
                            TextTrimming="CharacterEllipsis"
                            Text="Live output from scans, updates, and cache actions." />
 
-                <ui:Button Grid.Column="2"
-                           Content="Clear"
-                           Appearance="Secondary"
-                           Command="{Binding ClearCommand}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:Button Content="Copy"
+                               Appearance="Secondary"
+                               Command="{Binding CopyCommand}"
+                               ToolTip="Copy all log entries to clipboard"
+                               AutomationProperties.Name="Copy log entries" />
+                    <ui:Button Margin="8,0,0,0"
+                               Content="Clear"
+                               Appearance="Secondary"
+                               Command="{Binding ClearCommand}"
+                               AutomationProperties.Name="Clear log entries" />
+                </StackPanel>
             </Grid>
 
             <!-- Border wrapper owns the collapse trigger; styling the ListBox directly would drop its theme -->
@@ -129,43 +145,75 @@
                     </Style>
                 </Border.Style>
 
-                <ListBox x:Name="EntriesList"
-                         Height="150"
-                         Margin="0,6,0,0"
-                         ItemsSource="{Binding Entries}"
-                         Background="Transparent"
-                         BorderThickness="0"
-                         HorizontalContentAlignment="Stretch"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         VirtualizingStackPanel.IsVirtualizing="True"
-                         VirtualizingStackPanel.VirtualizationMode="Recycling">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
-                            <Setter Property="AutomationProperties.Name" Value="{Binding AccessibilityText}" />
-                            <Setter Property="Padding" Value="8,4" />
-                            <Setter Property="Border.CornerRadius" Value="4" />
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <DockPanel Margin="0,1">
-                                <Border DockPanel.Dock="Left" Width="46" VerticalAlignment="Top">
-                                    <ui:Badge Content="error"
-                                              Appearance="Danger"
-                                              HorizontalAlignment="Left"
-                                              Visibility="{Binding IsError, Converter={StaticResource BoolToVisibility}}" />
-                                </Border>
-                                <TextBlock TextWrapping="Wrap" FontFamily="Consolas" FontSize="12">
-                                    <Run Text="{Binding TimestampUtc, Mode=OneWay, StringFormat={}{0:HH:mm:ss}}" />
-                                    <Run Text="  " />
-                                    <Run Text="{Binding PackageId, Mode=OneWay}" />
-                                    <Run Text="  " />
-                                    <Run Text="{Binding Message, Mode=OneWay}" />
-                                </TextBlock>
-                            </DockPanel>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                <Grid Margin="0,6,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="150" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0"
+                               Margin="0,0,0,4"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Text="{Binding TruncationSummary}"
+                               Visibility="{Binding HasDroppedEntries, Converter={StaticResource BoolToVisibility}}" />
+
+                    <Grid Grid.Row="1">
+                        <ListBox x:Name="EntriesList"
+                                 ItemsSource="{Binding Entries}"
+                                 SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingStackPanel.IsVirtualizing="True"
+                                 VirtualizingStackPanel.VirtualizationMode="Recycling">
+                            <ListBox.InputBindings>
+                                <KeyBinding Gesture="Ctrl+C" Command="{Binding CopySelectedCommand}" />
+                            </ListBox.InputBindings>
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <ui:MenuItem Header="Copy line"
+                                                 Command="{Binding CopySelectedCommand}"
+                                                 Icon="{ui:SymbolIcon Copy20}" />
+                                    <ui:MenuItem Header="Copy all"
+                                                 Command="{Binding CopyCommand}"
+                                                 Icon="{ui:SymbolIcon Copy20}" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="{x:Type ListBoxItem}" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibilityText}" />
+                                    <Setter Property="Padding" Value="8,4" />
+                                    <Setter Property="Border.CornerRadius" Value="4" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,1">
+                                        <Border DockPanel.Dock="Left" Width="46" VerticalAlignment="Top">
+                                            <ui:Badge Content="error"
+                                                      Appearance="Danger"
+                                                      HorizontalAlignment="Left"
+                                                      Visibility="{Binding IsError, Converter={StaticResource BoolToVisibility}}" />
+                                        </Border>
+                                        <TextBlock Text="{Binding DisplayText, Mode=OneWay}"
+                                                   TextWrapping="Wrap"
+                                                   FontFamily="Consolas"
+                                                   FontSize="12" />
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <TextBlock HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   IsHitTestVisible="False"
+                                   Text="No log entries yet."
+                                   Visibility="{Binding HasEntries, Converter={StaticResource InverseBoolToVisibility}}" />
+                    </Grid>
+                </Grid>
             </Border>
         </Grid>
     </Border>

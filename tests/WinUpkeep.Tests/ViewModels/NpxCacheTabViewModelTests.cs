@@ -468,6 +468,45 @@ public sealed class NpxCacheTabViewModelTests
         Assert.False(emptyItem.IsIdleCached);
     }
 
+    [Fact]
+    public async Task Scan_LogsEntryCountAndTotalSizeSummary()
+    {
+        _cache.ScanResults.Add(TestData.Npx("only", 1024));
+        var vm = CreateVm();
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Contains(_log.Items, e => !e.IsError && e.Message == "Cache scan complete: 1 entry (1.0 KB).");
+
+        _log.Items.Clear();
+        _cache.ScanResults.Add(TestData.Npx("second", 2048));
+
+        await vm.ScanCommand.ExecuteAsync(null);
+
+        Assert.Contains(_log.Items, e => !e.IsError && e.Message == "Cache scan complete: 2 entries (3.0 KB).");
+    }
+
+    [Fact]
+    public async Task Prune_LogsSummaryForEmptyAndNonEmptyResultsWithoutScanSummary()
+    {
+        _cache.PruneResult = new NpxPruneResult(DeletedCount: 0, LockedHashes: Array.Empty<string>());
+        var vm = CreateVm();
+
+        await vm.PruneCommand.ExecuteAsync(null);
+
+        Assert.Contains(_log.Items, e => !e.IsError && e.Message == "Prune complete: no orphaned cache entries found.");
+        Assert.DoesNotContain(_log.Items, e => e.Message.StartsWith("Cache scan complete:", StringComparison.Ordinal));
+
+        _log.Items.Clear();
+        _cache.ScanResults.Add(TestData.Npx("locked", 1024, isEmptyOrInvalid: true));
+        _cache.PruneResult = new NpxPruneResult(DeletedCount: 2, LockedHashes: new[] { "locked" });
+
+        await vm.PruneCommand.ExecuteAsync(null);
+
+        Assert.Contains(_log.Items, e => !e.IsError && e.Message == "Prune complete: 2 pruned, 1 locked.");
+        Assert.DoesNotContain(_log.Items, e => e.Message.StartsWith("Cache scan complete:", StringComparison.Ordinal));
+    }
+
     private sealed class ThrowingNpxCacheService : INpxCacheService
     {
         public Task<IReadOnlyList<NpxCacheItem>> ScanCacheAsync(CancellationToken ct = default) =>

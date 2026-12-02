@@ -8,6 +8,17 @@ public sealed record OperationLogEvent(
     string Message,
     bool IsError = false)
 {
-    public string AccessibilityText =>
-        string.Create(CultureInfo.InvariantCulture, $"{(IsError ? "Error" : "Info")} at {TimestampUtc:HH:mm:ss} for {PackageId}: {Message}");
+    public DateTime LocalTimestamp => TimestampUtc.ToLocalTime();
+
+    public string DisplayText => FormatLine(errorTag: string.Empty);
+
+    public string ClipboardText => FormatLine(errorTag: IsError ? "[ERROR]  " : string.Empty);
+
+    public string AccessibilityText => string.IsNullOrWhiteSpace(PackageId)
+        ? string.Create(CultureInfo.InvariantCulture, $"{(IsError ? "Error" : "Info")} at {LocalTimestamp:HH:mm:ss}: {Message}")
+        : string.Create(CultureInfo.InvariantCulture, $"{(IsError ? "Error" : "Info")} at {LocalTimestamp:HH:mm:ss} for {PackageId.Trim()}: {Message}");
+
+    private string FormatLine(string errorTag) => string.IsNullOrWhiteSpace(PackageId)
+        ? string.Create(CultureInfo.InvariantCulture, $"{LocalTimestamp:HH:mm:ss}  {errorTag}{Message}")
+        : string.Create(CultureInfo.InvariantCulture, $"{LocalTimestamp:HH:mm:ss}  {errorTag}{PackageId.Trim()}  {Message}");
 }

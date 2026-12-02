@@ -274,6 +274,10 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
             HasScanned = true;
             ApplyFilter();
+            string scanSummary = failedSources.Count == 0
+                ? $"Update scan complete: {Packages.Count} {(Packages.Count == 1 ? "update" : "updates")} available."
+                : $"Update scan finished with errors: {Packages.Count} {(Packages.Count == 1 ? "update" : "updates")} available; failed sources: {string.Join(", ", failedSources)}.";
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, scanSummary, IsError: failedSources.Count > 0));
         }
         catch (OperationCanceledException)
         {

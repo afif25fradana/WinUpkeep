@@ -1072,6 +1072,7 @@ public sealed class UpdatesTabViewModelTests
         });
 
         await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        _log.Items.Clear();
         await vm.RetryInteractiveCommand.ExecuteAsync(null);
         Assert.False(vm.IsBusy);
         Assert.Empty(_log.Items);
@@ -1683,5 +1684,52 @@ public sealed class UpdatesTabViewModelTests
         Assert.True(vm.CanToggleSelectAll);
         Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
         Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
+    }
+
+    [Fact]
+    public async Task CheckUpdates_CleanScan_LogsSummary()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git")),
+            NpmDiscovery(TestData.Npm("typescript"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var summary = Assert.Single(_log.Items, e => e.Message.StartsWith("Update scan complete:", StringComparison.Ordinal));
+        Assert.False(summary.IsError);
+        Assert.Contains("2 updates", summary.Message);
+    }
+
+    [Fact]
+    public async Task CheckUpdates_SingleUpdate_LogsSingularSummary()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var summary = Assert.Single(_log.Items, e => e.Message.StartsWith("Update scan complete:", StringComparison.Ordinal));
+        Assert.False(summary.IsError);
+        Assert.Contains("1 update ", summary.Message);
+    }
+
+    [Fact]
+    public async Task CheckUpdates_PartialFailure_LogsErrorSummary()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            new FakeUpdateDiscoveryService(PackageSource.WinGet, _ => throw new InvalidOperationException("winget missing")),
+            NpmDiscovery(TestData.Npm("typescript"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var summary = Assert.Single(_log.Items, e => e.Message.StartsWith("Update scan finished with errors:", StringComparison.Ordinal));
+        Assert.True(summary.IsError);
+        Assert.Contains("WinGet", summary.Message);
     }
 }

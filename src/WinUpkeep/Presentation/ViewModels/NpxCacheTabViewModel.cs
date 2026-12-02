@@ -79,6 +79,10 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
         try
         {
             await LoadItemsAsync().ConfigureAwait(true);
+            _log.Report(new OperationLogEvent(
+                DateTime.UtcNow,
+                string.Empty,
+                $"Cache scan complete: {Items.Count} {(Items.Count == 1 ? "entry" : "entries")} ({TotalSizeDisplay})."));
         }
         catch (Exception ex)
         {
@@ -113,6 +117,11 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
                     row.IsSelected = false;
                 }
             }
+
+            string summary = result.DeletedCount == 0 && result.LockedHashes.Count == 0
+                ? "Prune complete: no orphaned cache entries found."
+                : $"Prune complete: {result.DeletedCount} pruned, {result.LockedHashes.Count} locked.";
+            _log.Report(new OperationLogEvent(DateTime.UtcNow, string.Empty, summary));
         }
         catch (Exception ex)
         {
