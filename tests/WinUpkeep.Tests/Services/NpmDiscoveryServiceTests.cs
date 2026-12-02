@@ -154,7 +154,28 @@ public sealed class NpmDiscoveryServiceTests
             fakeRunner,
             nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DiscoverUpdatesAsync());
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.DiscoverUpdatesAsync());
+        Assert.Contains("Unexpected failure", ex.Message);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_PassesSystemDirectoryAsWorkingDirectory()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            return;
+        }
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(0, "{}", string.Empty));
+
+        var service = new NpmDiscoveryService(
+            fakeRunner,
+            nodeResolver: () => ("C:\\nodejs\\node.exe", "C:\\nodejs\\npm-cli.js"));
+        await service.DiscoverUpdatesAsync();
+
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.Equal(Environment.SystemDirectory, invocation.WorkingDirectory);
     }
 
     [Fact]

@@ -47,6 +47,10 @@ public sealed class ProcessRunner : IProcessRunner
         {
             startInfo.WorkingDirectory = workingDirectory;
         }
+        else if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            startInfo.WorkingDirectory = Environment.SystemDirectory;
+        }
 
         if (environmentVariables != null)
         {
@@ -152,12 +156,15 @@ public sealed class ProcessRunner : IProcessRunner
 
         if (drainTimedOut)
         {
-            finalStderr += $"Output drain timed out after 500ms; remaining stream data was discarded.{Environment.NewLine}";
+            const string drainTimeoutDiagnostic = "Output drain timed out after 500ms; remaining stream data was discarded.";
+            finalStderr += $"{drainTimeoutDiagnostic}{Environment.NewLine}";
+            standardError?.Report(drainTimeoutDiagnostic);
         }
 
         if (drainError is not null)
         {
             finalStderr += $"{drainError}{Environment.NewLine}";
+            standardError?.Report(drainError);
         }
 
         return new ProcessResult(

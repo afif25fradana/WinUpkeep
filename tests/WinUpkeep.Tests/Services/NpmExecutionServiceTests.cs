@@ -38,6 +38,10 @@ public sealed class NpmExecutionServiceTests
 
         var invocation = Assert.Single(fakeRunner.Invocations);
         Assert.Equal("C:\\nodejs\\node.exe", invocation.FileName);
+        if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            Assert.Equal(Environment.SystemDirectory, invocation.WorkingDirectory);
+        }
         Assert.Equal(new[] { "C:\\nodejs\\npm-cli.js", "install", "-g", "typescript@5.3.3" }, invocation.Arguments);
         Assert.Equal(TimeSpan.FromMinutes(10), invocation.Timeout);
         Assert.NotNull(invocation.EnvironmentVariables);

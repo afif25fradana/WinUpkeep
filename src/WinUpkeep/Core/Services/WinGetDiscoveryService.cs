@@ -37,11 +37,16 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
         ProcessResult processResult;
         try
         {
-            processResult = await _processRunner.RunAsync(WinGetExecutionService.ResolveWinGetExe(), args, timeout: TimeSpan.FromSeconds(60), ct: ct);
+            processResult = await _processRunner.RunAsync(
+                WinGetExecutionService.ResolveWinGetExe(),
+                args,
+                workingDirectory: Environment.SystemDirectory,
+                timeout: TimeSpan.FromSeconds(60),
+                ct: ct);
         }
         catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
         {
-            return Array.Empty<PackageItem>();
+            throw new InvalidOperationException("WinGet (winget.exe) was not found or could not be launched.", ex);
         }
 
         if (processResult.TimedOut)
@@ -51,6 +56,19 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
 
         if (processResult.ExitCode != 0 && processResult.ExitCode != 1)
         {
+            var detail = !string.IsNullOrWhiteSpace(processResult.StandardError)
+                ? processResult.StandardError.Trim()
+                : processResult.StandardOutput?.Trim();
+            if (!string.IsNullOrWhiteSpace(detail))
+            {
+                if (detail.Length > 500)
+                {
+                    detail = detail[..500] + "...";
+                }
+
+                throw new InvalidOperationException($"WinGet upgrade discovery failed with exit code {processResult.ExitCode}: {detail}");
+            }
+
             throw new InvalidOperationException($"WinGet upgrade discovery failed with exit code {processResult.ExitCode}.");
         }
 
@@ -119,7 +137,12 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
         ProcessResult listResult;
         try
         {
-            listResult = await _processRunner.RunAsync(wingetExe, listArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
+            listResult = await _processRunner.RunAsync(
+                wingetExe,
+                listArgs,
+                workingDirectory: Environment.SystemDirectory,
+                timeout: TimeSpan.FromSeconds(30),
+                ct: ct);
         }
         catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
         {
@@ -168,7 +191,12 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
             ProcessResult showResult;
             try
             {
-                showResult = await _processRunner.RunAsync(wingetExe, showArgs, timeout: TimeSpan.FromSeconds(30), ct: ct);
+                showResult = await _processRunner.RunAsync(
+                    wingetExe,
+                    showArgs,
+                    workingDirectory: Environment.SystemDirectory,
+                    timeout: TimeSpan.FromSeconds(30),
+                    ct: ct);
             }
             catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
             {
@@ -189,9 +217,8 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
                 if (foundMatch.Success)
                 {
                     var showId = foundMatch.Groups["id"].Value.Trim();
-                    if (showId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                        !showId.EndsWith('…') &&
-                        !showId.EndsWith("..."))
+                    if (WinGetExecutionService.IsValidPackageId(showId) &&
+                        showId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     {
                         return item with { Id = showId };
                     }
@@ -230,9 +257,8 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
         string prefix)
     {
         var matching = candidates.Where(c =>
-            c.Id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            !c.Id.EndsWith('…') &&
-            !c.Id.EndsWith("...")).ToList();
+            WinGetExecutionService.IsValidPackageId(c.Id) &&
+            c.Id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
 
         if (matching.Count == 1)
         {

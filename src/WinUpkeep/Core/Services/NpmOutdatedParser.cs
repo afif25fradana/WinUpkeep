@@ -20,10 +20,21 @@ public static class NpmOutdatedParser
     public static bool IsValidVersion(string version) =>
         !string.IsNullOrWhiteSpace(version) && VersionRegex.IsMatch(version);
 
-    public static IReadOnlyList<PackageItem> ParseOutdatedJson(string stdout, int exitCode = 0)
+    public static IReadOnlyList<PackageItem> ParseOutdatedJson(string stdout, int exitCode = 0, string? stderr = null)
     {
         if (exitCode != 0 && exitCode != 1)
         {
+            var detail = stderr?.Trim();
+            if (!string.IsNullOrEmpty(detail))
+            {
+                if (detail.Length > 500)
+                {
+                    detail = detail[..500] + "...";
+                }
+
+                throw new InvalidOperationException($"npm outdated failed with exit code {exitCode}: {detail}");
+            }
+
             throw new InvalidOperationException($"npm outdated failed with exit code {exitCode}.");
         }
 

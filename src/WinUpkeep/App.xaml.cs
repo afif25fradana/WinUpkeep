@@ -14,6 +14,7 @@ namespace WinUpkeep;
 
 public partial class App : Application
 {
+    private static readonly Lock CrashLogLock = new();
     private CancellationTokenSource? _startupCts;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -222,15 +223,19 @@ public partial class App : Application
         try
         {
             string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             string entry =
                 $"[{DateTimeOffset.UtcNow:O}] {source}{Environment.NewLine}" +
                 $"{exception?.ToString() ?? "(no exception details)"}{Environment.NewLine}{Environment.NewLine}";
-            File.AppendAllText(path, entry);
+
+            lock (CrashLogLock)
+            {
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.AppendAllText(path, entry);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -139,6 +139,20 @@ public sealed class NpmOutdatedParserTests
             NpmOutdatedParser.ParseOutdatedJson(SampleOutdatedJson, exitCode: 127));
     }
 
+    [Fact]
+    public void ParseOutdatedJson_UnexpectedExitCodeWithStderr_IncludesTruncatedStderrInException()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            NpmOutdatedParser.ParseOutdatedJson(string.Empty, exitCode: 127, stderr: "  npm ERR! E404  "));
+        Assert.Contains("npm ERR! E404", ex.Message);
+
+        var longStderr = new string('e', 600);
+        var exLong = Assert.Throws<InvalidOperationException>(() =>
+            NpmOutdatedParser.ParseOutdatedJson(string.Empty, exitCode: 127, stderr: longStderr));
+        Assert.Contains(new string('e', 500) + "...", exLong.Message);
+        Assert.DoesNotContain(new string('e', 501), exLong.Message);
+    }
+
     [Theory]
     [InlineData("1.0.0; calc.exe")]
     [InlineData("1.0.0 & dir")]

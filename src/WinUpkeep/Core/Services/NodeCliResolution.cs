@@ -8,10 +8,22 @@ public delegate (string? NodePath, string? NpmCliPath) NodeCliResolver();
 internal static class NodeCliResolution
 {
     internal static IReadOnlyDictionary<string, string> CreateNpmEnvironment() =>
-        new Dictionary<string, string>
+        CreateNpmEnvironment(Environment.GetEnvironmentVariable("PATH"));
+
+    internal static IReadOnlyDictionary<string, string> CreateNpmEnvironment(string? pathEnv)
+    {
+        var env = new Dictionary<string, string>
         {
             ["NPM_CONFIG_UPDATE_NOTIFIER"] = "false"
         };
+
+        if (BuildSafePath(pathEnv) is { } safePath)
+        {
+            env["PATH"] = safePath;
+        }
+
+        return env;
+    }
 
     internal static IEnumerable<(string FileName, IReadOnlyList<string> Arguments)> GetInvocations(
         NodeCliResolver? resolver,
@@ -42,19 +54,15 @@ internal static class NodeCliResolution
     {
         if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
         {
-            var rooted = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-            if (File.Exists(rooted))
-            {
-                return rooted;
-            }
+            return Path.Combine(Environment.SystemDirectory, "cmd.exe");
         }
 
         return "cmd.exe";
     }
 
-    internal static (string? NodePath, string? NpmCliPath) DefaultResolve()
+    internal static (string? NodePath, string? NpmCliPath) DefaultResolve(string? pathEnv = null)
     {
-        string? nodeExe = FindExecutableOnPath("node.exe");
+        string? nodeExe = FindExecutableOnPath("node.exe", pathEnv);
         if (!string.IsNullOrEmpty(nodeExe))
         {
             string? nodeDir = Path.GetDirectoryName(nodeExe);
@@ -71,16 +79,55 @@ internal static class NodeCliResolution
         return (null, null);
     }
 
-    internal static string? FindExecutableOnPath(string fileName)
+    internal static string? BuildSafePath(string? pathEnv) =>
+        pathEnv is null
+            ? null
+            : string.Join(Path.PathSeparator, EnumerateSafePathDirectories(pathEnv));
+
+    internal static IEnumerable<string> EnumerateSafePathDirectories(string? pathEnv = null)
     {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrEmpty(pathEnv))
+        var rawPath = pathEnv ?? Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(rawPath))
         {
-            return null;
+            yield break;
         }
 
-        var entries = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var dir in entries)
+        string? normalizedBaseDir = NormalizeDirectory(AppContext.BaseDirectory);
+        string? normalizedCurrentDir = NormalizeDirectory(Environment.CurrentDirectory);
+
+        foreach (var rawEntry in rawPath.Split(Path.PathSeparator))
+        {
+            var trimmed = rawEntry.Trim().Trim('"').Trim();
+            if (string.IsNullOrWhiteSpace(trimmed) || !Path.IsPathFullyQualified(trimmed))
+            {
+                continue;
+            }
+
+            string? normalized = NormalizeDirectory(trimmed);
+            if (normalized is null)
+            {
+                continue;
+            }
+
+            if (normalizedBaseDir is not null &&
+                string.Equals(normalized, normalizedBaseDir, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (normalizedCurrentDir is not null &&
+                string.Equals(normalized, normalizedCurrentDir, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            yield return normalized;
+        }
+    }
+
+    internal static string? FindExecutableOnPath(string fileName, string? pathEnv = null)
+    {
+        foreach (var dir in EnumerateSafePathDirectories(pathEnv))
         {
             try
             {
@@ -96,5 +143,22 @@ internal static class NodeCliResolution
         }
 
         return null;
+    }
+
+    private static string? NormalizeDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 }

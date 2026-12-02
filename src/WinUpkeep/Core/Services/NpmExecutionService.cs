@@ -98,6 +98,7 @@ public sealed class NpmExecutionService : IPackageExecutionService
                     fileName,
                     arguments,
                     environmentVariables: env,
+                    workingDirectory: Environment.SystemDirectory,
                     standardOutput: stdoutProgress,
                     standardError: stderrProgress,
                     timeout: _executionTimeout,

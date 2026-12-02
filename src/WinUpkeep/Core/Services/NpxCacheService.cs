@@ -58,6 +58,7 @@ public sealed class NpxCacheService : INpxCacheService
                     fileName,
                     arguments,
                     environmentVariables: env,
+                    workingDirectory: Environment.SystemDirectory,
                     timeout: TimeSpan.FromSeconds(15),
                     ct: ct).ConfigureAwait(false);
 

@@ -360,6 +360,10 @@ public sealed class NpxCacheServiceTests : IDisposable
         Assert.Equal(Path.Combine(cachePath, "_npx"), resolved);
         var invocation = Assert.Single(fakeRunner.Invocations);
         Assert.Equal("C:\\nodejs\\node.exe", invocation.FileName);
+        if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            Assert.Equal(Environment.SystemDirectory, invocation.WorkingDirectory);
+        }
         Assert.Equal(new[] { "C:\\nodejs\\npm-cli.js", "config", "get", "cache" }, invocation.Arguments);
     }
 

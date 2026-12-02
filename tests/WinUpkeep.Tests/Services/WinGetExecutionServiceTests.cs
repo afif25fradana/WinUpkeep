@@ -38,6 +38,10 @@ public sealed class WinGetExecutionServiceTests
 
         var invocation = Assert.Single(fakeRunner.Invocations);
         Assert.Equal(WinGetExecutionService.ResolveWinGetExe(), invocation.FileName);
+        if (!string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            Assert.Equal(Environment.SystemDirectory, invocation.WorkingDirectory);
+        }
         Assert.Equal(TimeSpan.FromMinutes(10), invocation.Timeout);
         Assert.Equal(new[]
         {
@@ -377,5 +381,12 @@ public sealed class WinGetExecutionServiceTests
         Assert.False(WinGetExecutionService.IsValidSourceName(".bad"));
         Assert.False(WinGetExecutionService.IsValidSourceName("bad+plus"));
         Assert.False(WinGetExecutionService.IsValidSourceName("bad space"));
+    }
+
+    [Fact]
+    public void ResolveWinGetExe_ReturnsRootedPath()
+    {
+        var resolved = WinGetExecutionService.ResolveWinGetExe();
+        Assert.True(Path.IsPathFullyQualified(resolved), $"Expected rooted path, got '{resolved}'.");
     }
 }

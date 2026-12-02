@@ -79,17 +79,36 @@ public sealed class ProcessRunnerTests
     public async Task RunAsync_GrandchildProcessPipeInheritance_BoundedDrainCompletesUnderSla()
     {
         var runner = new ProcessRunner();
+        var stderrLines = new ConcurrentQueue<string>();
+        var stderrProgress = new SyncProgress<string>(line => stderrLines.Enqueue(line));
         var sw = Stopwatch.StartNew();
 
         var result = await runner.RunAsync(
             "cmd.exe",
-            new[] { "/c", "start /b cmd /c ping -n 10 127.0.0.1 >nul" });
+            new[] { "/c", "start /b cmd /c ping -n 10 127.0.0.1 >nul" },
+            standardError: stderrProgress);
 
         sw.Stop();
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Output drain timed out after 500ms", result.StandardError);
+        Assert.Contains(stderrLines, line => line.Contains("Output drain timed out after 500ms", StringComparison.Ordinal));
         Assert.True(sw.ElapsedMilliseconds < 5000, $"Bounded drain took {sw.ElapsedMilliseconds}ms, expected under 5000ms");
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenWorkingDirectoryOmitted_DefaultsToSystemDirectory()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            return;
+        }
+
+        var runner = new ProcessRunner();
+        var result = await runner.RunAsync("cmd.exe", new[] { "/c", "cd" });
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(Environment.SystemDirectory, result.StandardOutput.Trim(), StringComparer.OrdinalIgnoreCase);
     }
 
     [Fact]

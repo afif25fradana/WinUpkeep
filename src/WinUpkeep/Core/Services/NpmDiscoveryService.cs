@@ -37,6 +37,7 @@ public sealed class NpmDiscoveryService : IUpdateDiscoveryService
                     fileName: fileName,
                     arguments: arguments,
                     environmentVariables: env,
+                    workingDirectory: Environment.SystemDirectory,
                     timeout: TimeSpan.FromSeconds(45),
                     ct: ct).ConfigureAwait(false);
                 break;
@@ -57,6 +58,6 @@ public sealed class NpmDiscoveryService : IUpdateDiscoveryService
             throw new TimeoutException("npm outdated discovery timed out.");
         }
 
-        return NpmOutdatedParser.ParseOutdatedJson(result.StandardOutput, result.ExitCode);
+        return NpmOutdatedParser.ParseOutdatedJson(result.StandardOutput, result.ExitCode, result.StandardError);
     }
 }

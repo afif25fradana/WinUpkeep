@@ -347,6 +347,37 @@ public sealed class AppStartupTests
         }
     }
 
+    [Fact]
+    public void WriteCrashLog_ConcurrentWrites_PreservesAllEntriesWithoutDropping()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winupkeep-crash-concurrent-{Guid.NewGuid():N}");
+        var crashLogPath = Path.Combine(tempDir, "crash.log");
+
+        try
+        {
+            const int totalEntries = 50;
+            Parallel.For(0, totalEntries, i =>
+            {
+                App.WriteCrashLog($"ConcurrentSource-{i:D2}", new InvalidOperationException($"ConcurrentError-{i:D2}"), crashLogPath);
+            });
+
+            Assert.True(File.Exists(crashLogPath));
+            var content = File.ReadAllText(crashLogPath);
+            for (int i = 0; i < totalEntries; i++)
+            {
+                Assert.Contains($"ConcurrentSource-{i:D2}", content, StringComparison.Ordinal);
+                Assert.Contains($"ConcurrentError-{i:D2}", content, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
     private sealed class CancellingLoadSettingsRepository(CancellationTokenSource cts) : ISettingsRepository
     {
         public Task<AppSettings> LoadSettingsAsync(CancellationToken ct = default)

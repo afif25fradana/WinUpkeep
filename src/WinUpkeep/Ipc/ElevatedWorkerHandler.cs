@@ -9,6 +9,7 @@ using WinUpkeep.Core.Services;
 public sealed class ElevatedWorkerHandler
 {
     private const int OutboundChannelCapacity = 4096;
+    private static readonly Lock FatalLogLock = new();
 
     private readonly IPackageExecutionService _executionService;
     private readonly string _fatalLogPath;
@@ -442,7 +443,7 @@ public sealed class ElevatedWorkerHandler
         return true;
     }
 
-    private void WriteFatalLog(string message, string? authToken)
+    internal void WriteFatalLog(string message, string? authToken)
     {
         try
         {
@@ -451,13 +452,17 @@ public sealed class ElevatedWorkerHandler
                 : message;
 
             var dir = Path.GetDirectoryName(_fatalLogPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             var line = $"[{DateTime.UtcNow:O}] {sanitized}{Environment.NewLine}";
-            File.AppendAllText(_fatalLogPath, line);
+
+            lock (FatalLogLock)
+            {
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.AppendAllText(_fatalLogPath, line);
+            }
         }
         catch (Exception)
         {

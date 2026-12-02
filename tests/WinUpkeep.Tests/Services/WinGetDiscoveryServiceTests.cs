@@ -154,7 +154,7 @@ public sealed class WinGetDiscoveryServiceTests
     [Theory]
     [InlineData(typeof(Win32Exception))]
     [InlineData(typeof(FileNotFoundException))]
-    public async Task DiscoverUpdatesAsync_WhenBinaryNotFound_ReturnsEmptyListWithoutCrashing(Type exceptionType)
+    public async Task DiscoverUpdatesAsync_WhenBinaryNotFound_ThrowsInvalidOperationException(Type exceptionType)
     {
         var fakeRunner = new FakeProcessRunner((file, args) =>
         {
@@ -163,10 +163,10 @@ public sealed class WinGetDiscoveryServiceTests
         });
 
         var service = new WinGetDiscoveryService(fakeRunner);
-        var result = await service.DiscoverUpdatesAsync();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.DiscoverUpdatesAsync());
 
-        Assert.NotNull(result);
-        Assert.Empty(result);
+        Assert.Contains("WinGet (winget.exe) was not found or could not be launched.", ex.Message);
+        Assert.IsType(exceptionType, ex.InnerException);
     }
 
     [Theory]
@@ -554,5 +554,144 @@ public sealed class WinGetDiscoveryServiceTests
         var unresolved = Assert.Single(result);
         Assert.Equal(PackageStatus.ManualUpgradeRequired, unresolved.Status);
         Assert.Single(fakeRunner.Invocations);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_PassesSystemDirectoryAsWorkingDirectory()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.SystemDirectory))
+        {
+            return;
+        }
+
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudi… 1.80.0  1.81.0    winget
+            1 upgrade available.
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            if (args.Contains("list"))
+            {
+                return new ProcessResult(0, "No installed package found matching input criteria.", string.Empty);
+            }
+
+            return new ProcessResult(0, "Found Visual Studio Code [Microsoft.VisualStudioCode]", string.Empty);
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        await service.DiscoverUpdatesAsync();
+
+        Assert.Equal(3, fakeRunner.Invocations.Count);
+        Assert.All(fakeRunner.Invocations, inv =>
+            Assert.Equal(Environment.SystemDirectory, inv.WorkingDirectory));
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenShowReturnsInvalidId_MarksManualUpgradeRequired()
+    {
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudi… 1.80.0  1.81.0    winget
+            1 upgrade available.
+            """;
+
+        const string showOutput = """
+            Found Visual Studio Code [Microsoft.VisualStudi;calc]
+            Version: 1.81.0
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            if (args.Contains("list"))
+            {
+                return new ProcessResult(0, "No installed package found matching input criteria.", string.Empty);
+            }
+
+            return new ProcessResult(0, showOutput, string.Empty);
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var item = Assert.Single(result);
+        Assert.Equal("Microsoft.VisualStudi…", item.Id);
+        Assert.Equal(PackageStatus.ManualUpgradeRequired, item.Status);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenListReturnsInvalidCandidateId_MarksManualUpgradeRequired()
+    {
+        const string initialOutput = """
+            Name                  Id                     Version Available Source
+            ---------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudi… 1.80.0  1.81.0    winget
+            1 upgrade available.
+            """;
+
+        const string listOutput = """
+            Name                  Id                                    Version Available Source
+            -------------------------------------------------------------------------------------
+            Visual Studio Code    Microsoft.VisualStudi;calc            1.80.0  1.81.0    winget
+            """;
+
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+        {
+            if (args.Contains("upgrade"))
+            {
+                return new ProcessResult(0, initialOutput, string.Empty);
+            }
+
+            if (args.Contains("list"))
+            {
+                return new ProcessResult(0, listOutput, string.Empty);
+            }
+
+            return new ProcessResult(1, string.Empty, "Unknown command");
+        });
+
+        var service = new WinGetDiscoveryService(fakeRunner);
+        var result = await service.DiscoverUpdatesAsync();
+
+        var item = Assert.Single(result);
+        Assert.Equal("Microsoft.VisualStudi…", item.Id);
+        Assert.Equal(PackageStatus.ManualUpgradeRequired, item.Status);
+    }
+
+    [Fact]
+    public async Task DiscoverUpdatesAsync_WhenUnexpectedExitCode_IncludesStderrOrStdoutSummaryCappedAt500Chars()
+    {
+        var fakeRunnerStderr = new FakeProcessRunner((file, args) =>
+            new ProcessResult(2, "ignored stdout", "  Failed to open source  "));
+        var exStderr = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new WinGetDiscoveryService(fakeRunnerStderr).DiscoverUpdatesAsync());
+        Assert.Contains("Failed to open source", exStderr.Message);
+
+        var fakeRunnerFallback = new FakeProcessRunner((file, args) =>
+            new ProcessResult(2, "  Fallback stdout error  ", "   "));
+        var exFallback = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new WinGetDiscoveryService(fakeRunnerFallback).DiscoverUpdatesAsync());
+        Assert.Contains("Fallback stdout error", exFallback.Message);
+
+        var longErr = new string('x', 600);
+        var fakeRunnerLong = new FakeProcessRunner((file, args) =>
+            new ProcessResult(2, string.Empty, longErr));
+        var exLong = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new WinGetDiscoveryService(fakeRunnerLong).DiscoverUpdatesAsync());
+        Assert.Contains(new string('x', 500) + "...", exLong.Message);
+        Assert.DoesNotContain(new string('x', 501), exLong.Message);
     }
 }

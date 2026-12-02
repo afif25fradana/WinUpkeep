@@ -941,6 +941,36 @@ public sealed class ElevatedWorkerHandlerTests
         }
     }
 
+    [Fact]
+    public void WriteFatalLog_ConcurrentWrites_PreservesAllEntriesWithoutDropping()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "WinUpkeep_FatalConcurrent_" + Guid.NewGuid().ToString("N"));
+        var fatalLogPath = Path.Combine(tempDir, "worker-fatal.log");
+
+        try
+        {
+            var handler = new ElevatedWorkerHandler(new FakePackageExecutionService(PackageSource.WinGet), fatalLogPath);
+            const int totalEntries = 50;
+
+            Parallel.For(0, totalEntries, i =>
+            {
+                handler.WriteFatalLog($"ConcurrentFatal-{i:D2} with {TestToken}", TestToken);
+            });
+
+            Assert.True(File.Exists(fatalLogPath));
+            var content = File.ReadAllText(fatalLogPath);
+            Assert.DoesNotContain(TestToken, content, StringComparison.Ordinal);
+            for (int i = 0; i < totalEntries; i++)
+            {
+                Assert.Contains($"ConcurrentFatal-{i:D2}", content, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class ThrowOnBatchResultWriteStream(Stream inner, string exceptionMessage) : Stream
     {
         public override bool CanRead => false;
