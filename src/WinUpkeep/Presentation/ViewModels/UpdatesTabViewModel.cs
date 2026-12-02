@@ -46,12 +46,11 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     internal Task? PendingRefresh { get; private set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EmptyStateMessage))]
+    [NotifyPropertyChangedFor(nameof(EmptyStateMessage), nameof(CanToggleSelectAll))]
     [NotifyCanExecuteChangedFor(
         nameof(CheckUpdatesCommand),
         nameof(UpdateSelectedCommand),
         nameof(UpdateAllElevatedCommand),
-        nameof(SelectAllCommand),
         nameof(RetryInteractiveCommand),
         nameof(IgnoreCommand),
         nameof(UnignoreCommand),
@@ -114,6 +113,48 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     }
 
     public bool HasSelection => Packages.Any(p => p.IsSelected);
+
+    public bool CanToggleSelectAll => !IsBusy && VisiblePackages.Any(IsEligibleForSelectAll);
+
+    public bool? SelectAllState
+    {
+        get
+        {
+            int eligible = 0;
+            int selected = 0;
+            foreach (var row in VisiblePackages)
+            {
+                if (!IsEligibleForSelectAll(row))
+                {
+                    continue;
+                }
+
+                eligible++;
+                if (row.IsSelected)
+                {
+                    selected++;
+                }
+            }
+
+            if (eligible == 0 || selected == 0)
+            {
+                return false;
+            }
+
+            return selected == eligible ? true : null;
+        }
+        set
+        {
+            if (!CanToggleSelectAll)
+            {
+                OnPropertyChanged(nameof(SelectAllState));
+                return;
+            }
+
+            bool shouldSelect = SelectAllState != true;
+            SetVisibleSelection(shouldSelect);
+        }
+    }
 
     public string SelectionSummary
     {
@@ -382,15 +423,6 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         }).ConfigureAwait(true);
     }
 
-    [RelayCommand(CanExecute = nameof(CanStartBatch))]
-    private void SelectAll()
-    {
-        foreach (var row in VisiblePackages.Where(r => !r.IsIgnored && !r.RequiresExplicitTarget))
-        {
-            row.IsSelected = true;
-        }
-    }
-
     [RelayCommand(CanExecute = nameof(IsBusy))]
     private void Cancel() => CancelActiveOperation();
 
@@ -604,6 +636,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
         OnPropertyChanged(nameof(EmptyStateMessage));
         OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(SelectAllState));
+        OnPropertyChanged(nameof(CanToggleSelectAll));
     }
 
     private void SettleInstallingRows(PackageStatus status, string? message)
@@ -685,6 +719,8 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         else if (string.Equals(e.PropertyName, nameof(PackageItemViewModel.IsIgnored), StringComparison.Ordinal))
         {
             OnPropertyChanged(nameof(SelectionSummary));
+            OnPropertyChanged(nameof(SelectAllState));
+            OnPropertyChanged(nameof(CanToggleSelectAll));
         }
     }
 
@@ -692,8 +728,24 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(SelectionSummary));
+        OnPropertyChanged(nameof(SelectAllState));
+        OnPropertyChanged(nameof(CanToggleSelectAll));
         UpdateSelectedCommand.NotifyCanExecuteChanged();
         UpdateAllElevatedCommand.NotifyCanExecuteChanged();
+    }
+
+    private static bool IsEligibleForSelectAll(PackageItemViewModel row) =>
+        !row.IsIgnored && !row.RequiresExplicitTarget;
+
+    private void SetVisibleSelection(bool isSelected)
+    {
+        foreach (var row in VisiblePackages)
+        {
+            if (IsEligibleForSelectAll(row))
+            {
+                row.IsSelected = isSelected;
+            }
+        }
     }
 
     private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>

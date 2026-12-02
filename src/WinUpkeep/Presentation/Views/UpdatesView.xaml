@@ -40,9 +40,6 @@
                                Appearance="Primary"
                                MinWidth="118"
                                Command="{Binding CheckUpdatesCommand}" />
-                    <ui:Button Content="Select All"
-                               Margin="8,0,0,0"
-                               Command="{Binding SelectAllCommand}" />
                     <ui:Button Content="Update Selected"
                                Margin="8,0,0,0"
                                Command="{Binding UpdateSelectedCommand}" />
@@ -192,6 +189,27 @@
 
             <ui:DataGrid.Columns>
                 <DataGridTemplateColumn Width="44">
+                    <DataGridTemplateColumn.HeaderStyle>
+                        <Style TargetType="{x:Type DataGridColumnHeader}" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                        </Style>
+                    </DataGridTemplateColumn.HeaderStyle>
+                    <DataGridTemplateColumn.HeaderTemplate>
+                        <DataTemplate>
+                            <CheckBox HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      MinWidth="0"
+                                      MinHeight="0"
+                                      Padding="0"
+                                      IsThreeState="False"
+                                      AutomationProperties.Name="Select all visible packages"
+                                      ToolTip="Select or deselect all visible packages"
+                                      IsChecked="{Binding DataContext.SelectAllState, RelativeSource={RelativeSource AncestorType=DataGrid}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                      IsEnabled="{Binding DataContext.CanToggleSelectAll, RelativeSource={RelativeSource AncestorType=DataGrid}}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.HeaderTemplate>
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <CheckBox HorizontalAlignment="Center"

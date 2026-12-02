@@ -218,8 +218,12 @@ public sealed class UpdatesTabViewModelTests
             row.IsSelected = false;
         }
 
-        vm.SelectAllCommand.Execute(null);
+        Assert.False(vm.SelectAllState);
+        Assert.True(vm.CanToggleSelectAll);
 
+        vm.SelectAllState = true;
+
+        Assert.True(vm.SelectAllState);
         Assert.True(vm.Packages.Single(r => r.Id == "Git.Git").IsSelected);
         Assert.False(vm.Packages.Single(r => r.Id == "Ignored.App").IsSelected);
         Assert.False(vm.Packages.Single(r => r.Id == "Discord.Discord").IsSelected);
@@ -926,10 +930,15 @@ public sealed class UpdatesTabViewModelTests
     public void IsBusy_DisablesActionCommandsAndEnablesCancelCommand()
     {
         var vm = CreateVm();
-        vm.Packages.Add(new PackageItemViewModel(TestData.WinGet("Git.Git")));
+        var row = new PackageItemViewModel(TestData.WinGet("Git.Git"));
+        vm.Packages.Add(row);
+        vm.VisiblePackages.Add(row);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
 
         Assert.False(vm.CancelCommand.CanExecute(null));
-        Assert.True(vm.SelectAllCommand.CanExecute(null));
+        Assert.True(vm.CanToggleSelectAll);
         Assert.True(vm.RetryInteractiveCommand.CanExecute(vm.Packages[0]));
         Assert.True(vm.IgnoreCommand.CanExecute(vm.Packages[0]));
         Assert.True(vm.UnignoreCommand.CanExecute(vm.Packages[0]));
@@ -937,12 +946,19 @@ public sealed class UpdatesTabViewModelTests
         vm.IsBusy = true;
 
         Assert.True(vm.CancelCommand.CanExecute(null));
-        Assert.False(vm.SelectAllCommand.CanExecute(null));
+        Assert.False(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
         Assert.False(vm.RetryInteractiveCommand.CanExecute(vm.Packages[0]));
         Assert.False(vm.IgnoreCommand.CanExecute(vm.Packages[0]));
         Assert.False(vm.UnignoreCommand.CanExecute(vm.Packages[0]));
         Assert.False(vm.UpdateSelectedCommand.CanExecute(null));
         Assert.False(vm.UpdateAllElevatedCommand.CanExecute(null));
+
+        notified.Clear();
+        vm.IsBusy = false;
+
+        Assert.True(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
     }
 
     [Fact]
@@ -1436,5 +1452,236 @@ public sealed class UpdatesTabViewModelTests
         discord.IsIgnored = true;
         Assert.Equal(string.Empty, vm.SelectionSummary);
         Assert.Contains(nameof(UpdatesTabViewModel.SelectionSummary), notified);
+    }
+
+    [Fact]
+    public async Task SelectAllState_EmptyOrNoEligibleVisibleRows_IsFalseDisabledAndSetterIsNoOp()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Ignored.App" }));
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(
+                    TestData.WinGet("Ignored.App"),
+                    TestData.WinGet("Discord.Discord", requiresExplicitTarget: true))
+            },
+            settings: settings);
+
+        Assert.False(vm.SelectAllState);
+        Assert.False(vm.CanToggleSelectAll);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        vm.SelectAllState = true;
+        Assert.False(vm.SelectAllState);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        vm.ShowIgnored = true;
+        Assert.Equal(2, vm.VisiblePackages.Count);
+
+        Assert.False(vm.SelectAllState);
+        Assert.False(vm.CanToggleSelectAll);
+
+        notified.Clear();
+        vm.SelectAllState = true;
+
+        Assert.False(vm.SelectAllState);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.All(vm.Packages, r => Assert.False(r.IsSelected));
+    }
+
+    [Fact]
+    public async Task SelectAllState_WhenIsBusy_SetterIsNoOpAndPreservesSelection()
+    {
+        var vm = CreateVm(discovery: new IUpdateDiscoveryService[]
+        {
+            WinGetDiscovery(TestData.WinGet("Git.Git"), TestData.WinGet("Microsoft.PowerToys"))
+        });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        var git = vm.Packages.Single(p => p.Id == "Git.Git");
+        var powerToys = vm.Packages.Single(p => p.Id == "Microsoft.PowerToys");
+        git.IsSelected = false;
+        powerToys.IsSelected = false;
+
+        vm.IsBusy = true;
+        Assert.False(vm.CanToggleSelectAll);
+        Assert.False(vm.SelectAllState);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        vm.SelectAllState = true;
+
+        Assert.False(vm.SelectAllState);
+        Assert.False(git.IsSelected);
+        Assert.False(powerToys.IsSelected);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+
+        vm.IsBusy = false;
+        git.IsSelected = true;
+        powerToys.IsSelected = true;
+        vm.IsBusy = true;
+
+        vm.SelectAllState = false;
+
+        Assert.True(vm.SelectAllState);
+        Assert.True(git.IsSelected);
+        Assert.True(powerToys.IsSelected);
+    }
+
+    [Fact]
+    public async Task SelectAllState_TransitionsFalseNullTrue_AndLeavesExplicitTargetUntouched()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Ignored.App" }));
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(
+                    TestData.WinGet("Git.Git", name: "Git"),
+                    TestData.WinGet("Microsoft.PowerToys", name: "PowerToys"),
+                    TestData.WinGet("Discord.Discord", name: "Discord", requiresExplicitTarget: true),
+                    TestData.WinGet("Ignored.App", name: "Ignored"))
+            },
+            settings: settings);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        vm.ShowIgnored = true;
+
+        var git = vm.Packages.Single(p => p.Id == "Git.Git");
+        var powerToys = vm.Packages.Single(p => p.Id == "Microsoft.PowerToys");
+        var discord = vm.Packages.Single(p => p.Id == "Discord.Discord");
+        var ignored = vm.Packages.Single(p => p.Id == "Ignored.App");
+
+        Assert.True(vm.CanToggleSelectAll);
+        Assert.True(vm.SelectAllState);
+
+        discord.IsSelected = true;
+        Assert.True(vm.SelectAllState);
+
+        vm.SelectAllState = false;
+
+        Assert.False(git.IsSelected);
+        Assert.False(powerToys.IsSelected);
+        Assert.True(discord.IsSelected);
+        Assert.False(ignored.IsSelected);
+        Assert.False(vm.SelectAllState);
+        Assert.True(vm.HasSelection);
+        Assert.Equal("1 of 3 selected", vm.SelectionSummary);
+
+        discord.IsSelected = false;
+        git.IsSelected = true;
+        Assert.Null(vm.SelectAllState);
+
+        // IsThreeState="False" CheckBox clicks from Indeterminate (null) invoke the setter with false;
+        // setter must resolve SelectAllState != true -> select all eligible visible rows (null -> true).
+        vm.SelectAllState = false;
+
+        Assert.True(vm.SelectAllState);
+        Assert.True(git.IsSelected);
+        Assert.True(powerToys.IsSelected);
+        Assert.False(discord.IsSelected);
+        Assert.False(ignored.IsSelected);
+
+        vm.SelectAllState = false;
+
+        Assert.False(vm.SelectAllState);
+        Assert.False(git.IsSelected);
+        Assert.False(powerToys.IsSelected);
+    }
+
+    [Fact]
+    public async Task SelectAllState_AndCanToggleSelectAll_ReactToFilterShowIgnoredRowChangesAndCheckUpdates()
+    {
+        var settings = new InMemorySettingsRepository(new AppSettings(
+            autoCheckOnLaunch: false,
+            ignoredPackages: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WinGet:Ignored.App" }));
+
+        var items = new[]
+        {
+            TestData.WinGet("Git.Git", name: "Git"),
+            TestData.WinGet("Microsoft.PowerToys", name: "PowerToys"),
+            TestData.WinGet("Discord.Discord", name: "Discord", requiresExplicitTarget: true),
+            TestData.WinGet("Ignored.App", name: "Ignored")
+        };
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                new FakeUpdateDiscoveryService(PackageSource.WinGet, _ => items)
+            },
+            settings: settings);
+
+        await vm.InitializeAsync();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var git = vm.Packages.Single(p => p.Id == "Git.Git");
+        var powerToys = vm.Packages.Single(p => p.Id == "Microsoft.PowerToys");
+        powerToys.IsSelected = false;
+
+        Assert.Null(vm.SelectAllState);
+        Assert.True(vm.CanToggleSelectAll);
+
+        var notified = new List<string>();
+        vm.PropertyChanged += (_, e) => notified.Add(e.PropertyName ?? string.Empty);
+
+        vm.FilterText = "git";
+        Assert.True(vm.SelectAllState);
+        Assert.True(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
+
+        notified.Clear();
+        vm.FilterText = "discord";
+        Assert.False(vm.SelectAllState);
+        Assert.False(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
+
+        vm.FilterText = string.Empty;
+        Assert.Null(vm.SelectAllState);
+        Assert.True(vm.CanToggleSelectAll);
+
+        notified.Clear();
+        powerToys.IsSelected = true;
+        Assert.True(vm.SelectAllState);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.True(vm.HasSelection);
+        Assert.Equal("2 of 3 selected", vm.SelectionSummary);
+
+        notified.Clear();
+        vm.ShowIgnored = true;
+        Assert.True(vm.SelectAllState);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
+
+        // Direct row.IsIgnored mutation must notify both SelectAllState and CanToggleSelectAll
+        powerToys.IsSelected = false;
+        git.IsIgnored = true;
+        notified.Clear();
+        powerToys.IsIgnored = true;
+        Assert.False(vm.SelectAllState);
+        Assert.False(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
+
+        // Refresh via CheckUpdatesCommand updates both properties
+        items = new[] { TestData.WinGet("Microsoft.VisualStudioCode", name: "VS Code") };
+        notified.Clear();
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.True(vm.SelectAllState);
+        Assert.True(vm.CanToggleSelectAll);
+        Assert.Contains(nameof(UpdatesTabViewModel.SelectAllState), notified);
+        Assert.Contains(nameof(UpdatesTabViewModel.CanToggleSelectAll), notified);
     }
 }
