@@ -36,10 +36,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -100,19 +102,143 @@ jobs:
           ARCHIVE_NAME: ${{ steps.meta.outputs.archive_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $exePath = 'publish/WinUpkeep.exe'
-          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-            throw "Missing published executable: $exePath"
+          if (-not (Test-Path -LiteralPath 'publish' -PathType Container)) {
+            throw 'Missing publish directory.'
           }
 
-          $pdbs = @(Get-ChildItem -Path 'publish' -Filter '*.pdb' -Recurse -File)
-          if ($pdbs.Count -ne 0) {
-            throw "Unexpected PDB files in publish directory: $($pdbs.FullName -join ', ')"
+          $publishRoot = (Resolve-Path -LiteralPath 'publish').Path
+          $exePath = Join-Path $publishRoot 'WinUpkeep.exe'
+          $publishItems = @(Get-ChildItem -Path $publishRoot -Recurse -Force)
+          if ($publishItems.Count -ne 1 -or $publishItems[0].PSIsContainer -or $publishItems[0].FullName -ne $exePath) {
+            $found = ($publishItems | ForEach-Object { $_.FullName }) -join ', '
+            throw "Publish directory must contain only WinUpkeep.exe; found ($($publishItems.Count)): $found"
           }
 
           $productVersion = (Get-Item -LiteralPath $exePath).VersionInfo.ProductVersion
           if ([string]::IsNullOrEmpty($productVersion) -or -not $productVersion.StartsWith($env:RELEASE_VERSION, [System.StringComparison]::Ordinal)) {
             throw "ProductVersion '$productVersion' does not start with '$($env:RELEASE_VERSION)'."
+          }
+
+          $baseTemp = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+          $smokeLocalAppData = Join-Path $baseTemp ('winupkeep-smoke-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $smokeLocalAppData -Force | Out-Null
+          try {
+            $negPsi = [System.Diagnostics.ProcessStartInfo]::new($exePath)
+            $negPsi.UseShellExecute = $false
+            $negPsi.CreateNoWindow = $true
+            $negPsi.Environment['LOCALAPPDATA'] = $smokeLocalAppData
+            $negPsi.ArgumentList.Add('--elevated-worker')
+            $negPsi.ArgumentList.Add('--invalid')
+
+            $negProc = [System.Diagnostics.Process]::Start($negPsi)
+            try {
+              if ($null -eq $negProc) {
+                throw 'Failed to start negative elevated-worker smoke process.'
+              }
+              if (-not $negProc.WaitForExit(10000)) {
+                throw 'Negative elevated-worker smoke test timed out after 10s.'
+              }
+              if ($negProc.ExitCode -ne 1) {
+                throw "Expected negative elevated-worker exit code 1, got $($negProc.ExitCode)."
+              }
+            }
+            finally {
+              if ($null -ne $negProc) {
+                if (-not $negProc.HasExited) {
+                  try { $negProc.Kill($true) } catch {}
+                }
+                $negProc.Dispose()
+              }
+            }
+
+            $pipeName = 'WinUpkeep-' + [Guid]::NewGuid().ToString('N')
+            $authToken = [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+            $pipeServer = [System.IO.Pipes.NamedPipeServerStream]::new(
+              $pipeName,
+              [System.IO.Pipes.PipeDirection]::InOut,
+              1,
+              [System.IO.Pipes.PipeTransmissionMode]::Byte,
+              [System.IO.Pipes.PipeOptions]::Asynchronous
+            )
+            $cts = [System.Threading.CancellationTokenSource]::new(20000)
+            $reader = $null
+            $writer = $null
+            $posProc = $null
+            try {
+              $posPsi = [System.Diagnostics.ProcessStartInfo]::new($exePath)
+              $posPsi.UseShellExecute = $false
+              $posPsi.CreateNoWindow = $true
+              $posPsi.Environment['LOCALAPPDATA'] = $smokeLocalAppData
+              $posPsi.ArgumentList.Add('--elevated-worker')
+              $posPsi.ArgumentList.Add('--pipe-name')
+              $posPsi.ArgumentList.Add($pipeName)
+              $posPsi.ArgumentList.Add('--auth-token')
+              $posPsi.ArgumentList.Add($authToken)
+
+              $posProc = [System.Diagnostics.Process]::Start($posPsi)
+              if ($null -eq $posProc) {
+                throw 'Failed to start positive elevated-worker smoke process.'
+              }
+
+              $connectTask = $pipeServer.WaitForConnectionAsync($cts.Token)
+              while (-not $connectTask.IsCompleted) {
+                if ($posProc.HasExited) {
+                  throw "Elevated worker exited prematurely ($($posProc.ExitCode)) before pipe connection."
+                }
+                Start-Sleep -Milliseconds 50
+              }
+              $connectTask.GetAwaiter().GetResult()
+
+              $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+              $reader = [System.IO.StreamReader]::new($pipeServer, $utf8NoBom, $false, 4096, $true)
+              $writer = [System.IO.StreamWriter]::new($pipeServer, $utf8NoBom, 4096, $true)
+              $writer.NewLine = "`n"
+              $writer.AutoFlush = $true
+
+              $authLine = $reader.ReadLineAsync($cts.Token).AsTask().GetAwaiter().GetResult()
+              if ([string]::IsNullOrWhiteSpace($authLine)) {
+                throw 'Elevated worker closed pipe before sending AuthMessage.'
+              }
+              $authMsg = $authLine | ConvertFrom-Json
+              if ($authMsg.type -cne 'auth' -or $authMsg.protocolVersion -ne 1 -or $authMsg.token -cne $authToken) {
+                throw "Invalid AuthMessage received from elevated worker: $authLine"
+              }
+
+              $writer.WriteLine('{"type":"cancelRequest"}')
+
+              $resultLine = $reader.ReadLineAsync($cts.Token).AsTask().GetAwaiter().GetResult()
+              if ([string]::IsNullOrWhiteSpace($resultLine)) {
+                throw 'Elevated worker closed pipe before sending BatchResultMessage.'
+              }
+              $resultMsg = $resultLine | ConvertFrom-Json
+              if ($resultMsg.type -cne 'batchResult' -or $resultMsg.wasCancelled -ne $true) {
+                throw "Invalid BatchResultMessage received from elevated worker: $resultLine"
+              }
+
+              if (-not $posProc.WaitForExit(10000)) {
+                throw 'Positive elevated-worker smoke test did not exit within 10s.'
+              }
+              if ($posProc.ExitCode -ne 0) {
+                throw "Expected positive elevated-worker exit code 0, got $($posProc.ExitCode)."
+              }
+            }
+            finally {
+              if ($null -ne $posProc) {
+                if (-not $posProc.HasExited) {
+                  try { $posProc.Kill($true) } catch {}
+                }
+                $posProc.Dispose()
+              }
+              if ($null -ne $writer) { $writer.Dispose() }
+              if ($null -ne $reader) { $reader.Dispose() }
+              $pipeServer.Dispose()
+              $cts.Dispose()
+            }
+          }
+          finally {
+            if (Test-Path -LiteralPath $smokeLocalAppData) {
+              Remove-Item -LiteralPath $smokeLocalAppData -Recurse -Force -ErrorAction SilentlyContinue
+            }
           }
 
           $stageDir = 'stage'
@@ -148,7 +274,7 @@ jobs:
           [System.IO.File]::WriteAllText($sumsPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
 
       - name: Upload portable artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: portable-win-x64
           path: dist/*
@@ -165,7 +291,7 @@ jobs:
 
     steps:
       - name: Download portable artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: portable-win-x64
           path: dist
@@ -202,18 +328,41 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $archivePath = Join-Path 'dist' $env:ARCHIVE_NAME
           $sumsPath = Join-Path 'dist' 'SHA256SUMS.txt'
-          $ghArgs = @(
-            'release', 'create', $env:RELEASE_TAG,
-            $archivePath, $sumsPath,
-            '--draft',
-            '--verify-tag',
-            '--generate-notes',
-            '--title', $env:RELEASE_TAG
-          )
-          if ($env:IS_PRERELEASE -eq 'true') {
-            $ghArgs += '--prerelease'
+
+          $prevErrorAction = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $viewOutput = & gh release view $env:RELEASE_TAG --json isDraft,url 2>&1
+          $viewExitCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevErrorAction
+
+          $viewText = ($viewOutput | ForEach-Object { $_.ToString() }) -join "`n"
+          if ($viewExitCode -eq 0) {
+            $existing = $viewText | ConvertFrom-Json
+            if ($existing.isDraft -ne $true) {
+              throw "Release '$($env:RELEASE_TAG)' already exists and is not a draft ($($existing.url))."
+            }
+            & gh release upload $env:RELEASE_TAG $archivePath $sumsPath --clobber
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
           }
-          & gh @ghArgs
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          elseif ($viewText -match 'release not found') {
+            $ghArgs = @(
+              'release', 'create', $env:RELEASE_TAG,
+              $archivePath, $sumsPath,
+              '--draft',
+              '--verify-tag',
+              '--generate-notes',
+              '--title', $env:RELEASE_TAG
+            )
+            if ($env:IS_PRERELEASE -eq 'true') {
+              $ghArgs += '--prerelease'
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+          else {
+            throw "gh release view failed with exit code ${viewExitCode}: $viewText"
           }
