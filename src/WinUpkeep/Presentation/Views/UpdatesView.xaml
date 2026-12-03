@@ -358,6 +358,10 @@
                                                     <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
                                                     <Setter Property="FontWeight" Value="SemiBold" />
                                                 </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="UserScopeRequired">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding Status}" Value="Cancelled">
                                                     <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
                                                 </DataTrigger>
@@ -367,7 +371,6 @@
                                 </TextBlock>
                                 <TextBlock Margin="0,2,0,0"
                                            FontSize="11"
-                                           Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                            Text="{Binding ErrorMessage}"
                                            TextWrapping="Wrap"
                                            TextTrimming="CharacterEllipsis"
@@ -377,9 +380,14 @@
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed" />
+                                            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Status}" Value="Failed">
                                                     <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="UserScopeRequired">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
                                                 </DataTrigger>
                                                 <DataTrigger Binding="{Binding ErrorMessage}" Value="{x:Null}">
                                                     <Setter Property="Visibility" Value="Collapsed" />

@@ -50,6 +50,7 @@ public sealed class WinGetExecutionService : IPackageExecutionService
     }
 
     private static readonly TimeSpan DefaultNonInteractiveTimeout = TimeSpan.FromMinutes(10);
+    private const int WingetUserScopeRequiredCode = unchecked((int)0x8A15007D); // -1978335107
 
     private readonly IProcessRunner _processRunner;
     private readonly TimeSpan _nonInteractiveTimeout;
@@ -169,6 +170,16 @@ public sealed class WinGetExecutionService : IPackageExecutionService
                 var msg = "Winget requires manual or interactive upgrade (exit code 0x8A150114).";
                 progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
                 return new UpgradeResult(PackageStatus.ManualUpgradeRequired, result.ExitCode, msg);
+            }
+
+            if (result.ExitCode == WingetUserScopeRequiredCode)
+            {
+                progress?.Report(new OperationLogEvent(
+                    DateTime.UtcNow,
+                    package.Id,
+                    $"WinGet package {package.Id} requires standard-user execution (0x8A15007D).",
+                    IsError: false));
+                return new UpgradeResult(PackageStatus.UserScopeRequired, result.ExitCode, "Requires non-admin run (0x8A15007D).");
             }
 
             var failMsg = $"Winget upgrade failed with exit code {result.ExitCode}.";

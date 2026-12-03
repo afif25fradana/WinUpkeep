@@ -85,6 +85,47 @@ public sealed class NdjsonPipeChannelTests
     }
 
     [Fact]
+    public async Task Roundtrip_UserScopeRequiredStatus_SerializesAsCamelCaseAndPreservesExitCode()
+    {
+        const int userScopeExitCode = unchecked((int)0x8A15007D);
+        var statusMsg = new StatusUpdateMessage(
+            "Spotify.Spotify",
+            PackageStatus.UserScopeRequired,
+            userScopeExitCode,
+            "Requires non-admin run (0x8A15007D).");
+        var batchResultMsg = new BatchResultMessage(
+            new Dictionary<string, UpgradeResult>
+            {
+                ["Spotify.Spotify"] = new UpgradeResult(
+                    PackageStatus.UserScopeRequired,
+                    userScopeExitCode,
+                    "Requires non-admin run (0x8A15007D).")
+            });
+
+        await using var buffer = new MemoryStream();
+        await using (var writer = new NdjsonPipeChannel(buffer, leaveOpen: true))
+        {
+            await writer.WriteAsync(statusMsg);
+            await writer.WriteAsync(batchResultMsg);
+        }
+
+        var wireText = Encoding.UTF8.GetString(buffer.ToArray());
+        Assert.Contains("\"status\":\"userScopeRequired\"", wireText);
+
+        buffer.Position = 0;
+        await using var reader = new NdjsonPipeChannel(buffer, leaveOpen: true);
+        var readStatus = Assert.IsType<StatusUpdateMessage>(await reader.ReadAsync());
+        var readBatch = Assert.IsType<BatchResultMessage>(await reader.ReadAsync());
+        Assert.Null(await reader.ReadAsync());
+
+        Assert.Equal(statusMsg, readStatus);
+        var pkgResult = readBatch.Results["Spotify.Spotify"];
+        Assert.Equal(PackageStatus.UserScopeRequired, pkgResult.Status);
+        Assert.Equal(userScopeExitCode, pkgResult.ExitCode);
+        Assert.Equal("Requires non-admin run (0x8A15007D).", pkgResult.ErrorMessage);
+    }
+
+    [Fact]
     public async Task ReadAsync_CoalescedFramesInSingleRead_ReadsAllFramesAndPreservesLeftover()
     {
         var f1 = Encoding.UTF8.GetBytes("{\"type\":\"auth\",\"protocolVersion\":1,\"token\":\"" + TestToken + "\"}\n");

@@ -18,6 +18,7 @@ public sealed class PackageDisplayConverterTests
     [InlineData(PackageStatus.Skipped, "Skipped")]
     [InlineData(PackageStatus.Cancelled, "Cancelled")]
     [InlineData(PackageStatus.ManualUpgradeRequired, "Manual Required")]
+    [InlineData(PackageStatus.UserScopeRequired, "User Scope")]
     public void Convert_PackageStatus_ReturnsDisplayLabel(PackageStatus status, string expected)
     {
         var result = _converter.Convert(status, typeof(string), null, CultureInfo.InvariantCulture);

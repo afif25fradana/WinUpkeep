@@ -417,6 +417,47 @@ public sealed class PipeServerTests
     }
 
     [Fact]
+    public async Task RunWinGetBatchElevatedAsync_WorkerReturns0x8A15007D_PropagatesUserScopeRequiredStatusAndExitCode()
+    {
+        const int userScopeExitCode = unchecked((int)0x8A15007D);
+        var fakeRunner = new FakeProcessRunner((_, args) =>
+            args.Contains("Spotify.Spotify")
+                ? new ProcessResult(userScopeExitCode, "", "Cannot install per-user package when elevated")
+                : new ProcessResult(0, "upgraded", ""));
+        var workerHandler = new ElevatedWorkerHandler(new WinGetExecutionService(fakeRunner));
+
+        Task<int>? workerTask = null;
+        var server = new PipeServer((_, pipeName, authToken) =>
+        {
+            workerTask = Task.Run(() => workerHandler.RunFromArgsAsync(
+                ["--elevated-worker", "--pipe-name", pipeName, "--auth-token", authToken]));
+            return new PipeServer.LaunchedWorkerProcess(async ct => await workerTask!.WaitAsync(ct));
+        });
+
+        var log = new CollectingProgress<OperationLogEvent>();
+        var statuses = new CollectingProgress<(string PackageId, PackageStatus Status, string? Error)>();
+        var packages = new[] { TestData.WinGet("Git.Git"), TestData.WinGet("Spotify.Spotify") };
+
+        var results = await server.RunWinGetBatchElevatedAsync(packages, log, statuses);
+        Assert.Equal(0, await workerTask!);
+
+        Assert.Equal(PackageStatus.Success, results["Git.Git"].Status);
+        var spotifyResult = results["Spotify.Spotify"];
+        Assert.Equal(PackageStatus.UserScopeRequired, spotifyResult.Status);
+        Assert.Equal(userScopeExitCode, spotifyResult.ExitCode);
+        Assert.Equal("Requires non-admin run (0x8A15007D).", spotifyResult.ErrorMessage);
+
+        Assert.Contains(statuses.Items, s =>
+            s.PackageId == "Spotify.Spotify" &&
+            s.Status == PackageStatus.UserScopeRequired &&
+            s.Error == "Requires non-admin run (0x8A15007D).");
+        Assert.Contains(log.Items, e =>
+            !e.IsError &&
+            e.PackageId == "Spotify.Spotify" &&
+            e.Message == "WinGet package Spotify.Spotify requires standard-user execution (0x8A15007D).");
+    }
+
+    [Fact]
     public async Task RunWinGetBatchElevatedAsync_MidBatchCancel_SendsCancelRequestAndReturnsSettledResults()
     {
         using var cts = new CancellationTokenSource();

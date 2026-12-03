@@ -96,6 +96,31 @@ public sealed class WinGetExecutionServiceTests
     }
 
     [Fact]
+    public async Task UpgradePackageAsync_ExitCode0x8A15007D_MapsToUserScopeRequiredWithoutErrorLogOrScopeFlag()
+    {
+        const int wingetUserScopeExitCode = unchecked((int)0x8A15007D); // -1978335107
+        var fakeRunner = new FakeProcessRunner((file, args) =>
+            new ProcessResult(wingetUserScopeExitCode, "", "Installer cannot run elevated"));
+
+        var service = new WinGetExecutionService(fakeRunner);
+        var pkg = CreatePackage(id: "Spotify.Spotify");
+        var logs = new CollectingProgress<OperationLogEvent>();
+
+        var result = await service.UpgradePackageAsync(pkg, progress: logs);
+
+        Assert.Equal(PackageStatus.UserScopeRequired, result.Status);
+        Assert.Equal(wingetUserScopeExitCode, result.ExitCode);
+        Assert.Equal("Requires non-admin run (0x8A15007D).", result.ErrorMessage);
+        Assert.Contains(logs.Items, e =>
+            !e.IsError &&
+            e.PackageId == "Spotify.Spotify" &&
+            e.Message == "WinGet package Spotify.Spotify requires standard-user execution (0x8A15007D).");
+
+        var invocation = Assert.Single(fakeRunner.Invocations);
+        Assert.DoesNotContain("--scope", invocation.Arguments);
+    }
+
+    [Fact]
     public async Task UpgradePackageAsync_InteractiveTrue_PassesInteractiveFlagWithoutSilent()
     {
         var fakeRunner = new FakeProcessRunner((file, args) =>

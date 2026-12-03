@@ -9,5 +9,6 @@ public enum PackageStatus
     Failed = 4,
     Skipped = 5,
     Cancelled = 6,
-    ManualUpgradeRequired = 7
+    ManualUpgradeRequired = 7,
+    UserScopeRequired = 8
 }

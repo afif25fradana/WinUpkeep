@@ -17,6 +17,7 @@ public sealed class PackageDisplayConverter : IValueConverter
             PackageStatus.Skipped => "Skipped",
             PackageStatus.Cancelled => "Cancelled",
             PackageStatus.ManualUpgradeRequired => "Manual Required",
+            PackageStatus.UserScopeRequired => "User Scope",
             PackageSource.WinGet => "WinGet",
             PackageSource.NpmGlobal => "npm",
             null => string.Empty,

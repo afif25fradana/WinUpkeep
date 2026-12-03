@@ -15,13 +15,15 @@ public sealed class UpdatesTabViewModelTests
     private UpdatesTabViewModel CreateVm(
         IEnumerable<IUpdateDiscoveryService>? discovery = null,
         IEnumerable<IPackageExecutionService>? execution = null,
-        InMemorySettingsRepository? settings = null) =>
+        InMemorySettingsRepository? settings = null,
+        Func<bool>? isProcessElevated = null) =>
         new(
             (discovery ?? Array.Empty<IUpdateDiscoveryService>()).ToList(),
             (execution ?? Array.Empty<IPackageExecutionService>()).ToList(),
             _elevated,
             settings ?? new InMemorySettingsRepository(),
-            _log);
+            _log,
+            isProcessElevated: isProcessElevated);
 
     private static FakeUpdateDiscoveryService WinGetDiscovery(params PackageItem[] items) =>
         new(PackageSource.WinGet, _ => items);
@@ -1731,5 +1733,217 @@ public sealed class UpdatesTabViewModelTests
         var summary = Assert.Single(_log.Items, e => e.Message.StartsWith("Update scan finished with errors:", StringComparison.Ordinal));
         Assert.True(summary.IsError);
         Assert.Contains("WinGet", summary.Message);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_UserScopeRequired_StandardUser_RetriesOnlyUserScopePackagesNonElevatedThenRunsNpm()
+    {
+        _elevated.Handler = pkg => pkg.Id switch
+        {
+            "Spotify.Spotify" => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D)."),
+            "Bad.App" => new UpgradeResult(PackageStatus.Failed, 1, "installer error"),
+            _ => new UpgradeResult(PackageStatus.Success, 0)
+        };
+
+        var executionOrder = new List<string>();
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet, pkg =>
+        {
+            executionOrder.Add($"winget:{pkg.Id}");
+            return new UpgradeResult(PackageStatus.Success, 0);
+        });
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal, pkg =>
+        {
+            executionOrder.Add($"npm:{pkg.Id}");
+            return new UpgradeResult(PackageStatus.Success, 0);
+        });
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Git.Git"), TestData.WinGet("Spotify.Spotify"), TestData.WinGet("Bad.App")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => false);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Equal(1, _elevated.CallCount);
+        Assert.Equal(3, Assert.Single(_elevated.Batches).Count);
+
+        var invocation = Assert.Single(winGetExec.Invocations);
+        Assert.Equal("Spotify.Spotify", invocation.Package.Id);
+        Assert.False(invocation.Interactive);
+
+        var spotify = vm.Packages.Single(r => r.Id == "Spotify.Spotify");
+        Assert.Equal(PackageStatus.Success, spotify.Status);
+        Assert.Null(spotify.ErrorMessage);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "Git.Git").Status);
+        Assert.Equal(PackageStatus.Failed, vm.Packages.Single(r => r.Id == "Bad.App").Status);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "typescript").Status);
+        Assert.Equal(["winget:Spotify.Spotify", "npm:typescript"], executionOrder);
+        Assert.Contains(_log.Items, e =>
+            !e.IsError &&
+            e.Message == "Retrying 1 user-scope WinGet package(s) without elevation...");
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_UserScopeRequired_StandardUser_FallbackStillUserScope_PreservesStatusAndRunsNpm()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D).");
+        var winGetExec = new FakePackageExecutionService(
+            PackageSource.WinGet,
+            _ => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D)."));
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Spotify.Spotify")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => false);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Single(winGetExec.Invocations);
+        var spotify = vm.Packages.Single(r => r.Id == "Spotify.Spotify");
+        Assert.Equal(PackageStatus.UserScopeRequired, spotify.Status);
+        Assert.Equal("Requires non-admin run (0x8A15007D).", spotify.ErrorMessage);
+        Assert.Single(npmExec.Invocations);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "typescript").Status);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_UserScopeRequired_ProcessAlreadyElevated_SkipsRetrySetsActionableMessageAndRunsNpm()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D).");
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet);
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Spotify.Spotify")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => true);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Empty(winGetExec.Invocations);
+        var spotify = vm.Packages.Single(r => r.Id == "Spotify.Spotify");
+        Assert.Equal(PackageStatus.UserScopeRequired, spotify.Status);
+        Assert.Equal("Relaunch as standard user (0x8A15007D).", spotify.ErrorMessage);
+        Assert.Contains(_log.Items, e =>
+            !e.IsError &&
+            e.Message == "Skipped non-elevated retry for 1 user-scope package(s) because WinUpkeep is running as Administrator (0x8A15007D). Relaunch WinUpkeep as a standard user to update them.");
+
+        Assert.Single(npmExec.Invocations);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "typescript").Status);
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_UserScopeRequired_CancelledBetweenFallbackPackages_SettlesRemainingCancelledAndSkipsNpm()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D).");
+
+        UpdatesTabViewModel? vm = null;
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet, pkg =>
+        {
+            vm!.CancelCommand.Execute(null);
+            return new UpgradeResult(PackageStatus.Success, 0);
+        });
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("A.UserPkg"), TestData.WinGet("B.UserPkg")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => false);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Single(winGetExec.Invocations);
+        Assert.Equal(PackageStatus.Success, vm.Packages.Single(r => r.Id == "A.UserPkg").Status);
+
+        var second = vm.Packages.Single(r => r.Id == "B.UserPkg");
+        Assert.Equal(PackageStatus.Cancelled, second.Status);
+        Assert.Equal("Operation cancelled by user.", second.ErrorMessage);
+
+        Assert.Empty(npmExec.Invocations);
+        Assert.Equal(PackageStatus.UpdateAvailable, vm.Packages.Single(r => r.Id == "typescript").Status);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message == "Operation cancelled by user.");
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_UserScopeRequired_ExecutionReturnsCancelledOnSingleFallback_SkipsNpm()
+    {
+        _elevated.Handler = _ => new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D).");
+
+        UpdatesTabViewModel? vm = null;
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet, _ =>
+        {
+            vm!.CancelCommand.Execute(null);
+            return new UpgradeResult(PackageStatus.Cancelled, -1, "Operation cancelled by user.");
+        });
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("Spotify.Spotify")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => false);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        var spotify = vm.Packages.Single(r => r.Id == "Spotify.Spotify");
+        Assert.Equal(PackageStatus.Cancelled, spotify.Status);
+        Assert.Empty(npmExec.Invocations);
+        Assert.False(vm.IsBusy);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message == "Operation cancelled by user.");
+    }
+
+    [Fact]
+    public async Task UpdateAllElevated_MixedUserScopeAndCancelledInElevatedBatch_SkipsFallbackAndSkipsNpm()
+    {
+        _elevated.Handler = pkg => pkg.Id == "User.Pkg"
+            ? new UpgradeResult(PackageStatus.UserScopeRequired, unchecked((int)0x8A15007D), "Requires non-admin run (0x8A15007D).")
+            : new UpgradeResult(PackageStatus.Cancelled, -1, "Cancelled");
+
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet);
+        var npmExec = new FakePackageExecutionService(PackageSource.NpmGlobal);
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[]
+            {
+                WinGetDiscovery(TestData.WinGet("User.Pkg"), TestData.WinGet("Cancelled.Pkg")),
+                NpmDiscovery(TestData.Npm("typescript"))
+            },
+            execution: new IPackageExecutionService[] { winGetExec, npmExec },
+            isProcessElevated: () => false);
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        await vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+
+        Assert.Empty(winGetExec.Invocations);
+        Assert.Empty(npmExec.Invocations);
+        Assert.Equal(PackageStatus.UserScopeRequired, vm.Packages.Single(r => r.Id == "User.Pkg").Status);
+        Assert.Equal(PackageStatus.Cancelled, vm.Packages.Single(r => r.Id == "Cancelled.Pkg").Status);
+        Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("npm packages were skipped"));
     }
 }

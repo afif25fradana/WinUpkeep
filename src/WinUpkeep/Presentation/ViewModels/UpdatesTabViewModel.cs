@@ -3,6 +3,7 @@ namespace WinUpkeep.Presentation.ViewModels;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Security.Principal;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinUpkeep.Core.Interfaces;
@@ -15,6 +16,7 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
     private readonly IElevatedExecutionService _elevatedExecution;
     private readonly ISettingsRepository _settingsRepository;
     private readonly IProgress<OperationLogEvent> _log;
+    private readonly Func<bool> _isProcessElevated;
 
     private readonly HashSet<PackageItemViewModel> _subscribedRows = new();
     private AppSettings _settings = new();
@@ -27,13 +29,15 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
         IReadOnlyList<IPackageExecutionService> executionServices,
         IElevatedExecutionService elevatedExecution,
         ISettingsRepository settingsRepository,
-        IProgress<OperationLogEvent> log)
+        IProgress<OperationLogEvent> log,
+        Func<bool>? isProcessElevated = null)
     {
         _discoveryServices = discoveryServices ?? throw new ArgumentNullException(nameof(discoveryServices));
         _executionServices = executionServices ?? throw new ArgumentNullException(nameof(executionServices));
         _elevatedExecution = elevatedExecution ?? throw new ArgumentNullException(nameof(elevatedExecution));
         _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _isProcessElevated = isProcessElevated ?? IsCurrentProcessElevated;
 
         Packages.CollectionChanged += Packages_CollectionChanged;
     }
@@ -386,10 +390,58 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
                 }
             }
 
+            bool elevatedCancelled = winGetRows.Count > 0 &&
+                                     (ct.IsCancellationRequested || winGetRows.Any(r => r.Status == PackageStatus.Cancelled));
+
+            if (!elevatedCancelled)
+            {
+                var userScopeRows = winGetRows.Where(r => r.Status == PackageStatus.UserScopeRequired).ToList();
+                if (userScopeRows.Count > 0)
+                {
+                    if (_isProcessElevated())
+                    {
+                        _log.Report(new OperationLogEvent(
+                            DateTime.UtcNow,
+                            string.Empty,
+                            $"Skipped non-elevated retry for {userScopeRows.Count} user-scope package(s) because WinUpkeep is running as Administrator (0x8A15007D). Relaunch WinUpkeep as a standard user to update them.",
+                            IsError: false));
+                        foreach (var row in userScopeRows)
+                        {
+                            row.ErrorMessage = "Relaunch as standard user (0x8A15007D).";
+                        }
+                    }
+                    else
+                    {
+                        _log.Report(new OperationLogEvent(
+                            DateTime.UtcNow,
+                            string.Empty,
+                            $"Retrying {userScopeRows.Count} user-scope WinGet package(s) without elevation...",
+                            IsError: false));
+                        try
+                        {
+                            await RunInProcessAsync(userScopeRows, interactive: false, ct).ConfigureAwait(true);
+                            ct.ThrowIfCancellationRequested();
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            foreach (var row in userScopeRows)
+                            {
+                                if (row.Status is PackageStatus.UserScopeRequired or PackageStatus.Installing)
+                                {
+                                    ApplyResult(row, new UpgradeResult(PackageStatus.Cancelled, -1, "Operation cancelled by user."));
+                                }
+                            }
+
+                            throw;
+                        }
+                    }
+                }
+            }
+
             // npm self-update last: a self-update would lock binaries the other installs need
             if (npmRows.Count > 0)
             {
-                if (winGetRows.Count > 0 && winGetRows.Any(r => r.Status == PackageStatus.Cancelled))
+                if (elevatedCancelled)
                 {
                     _log.Report(new OperationLogEvent(
                         DateTime.UtcNow,
@@ -615,6 +667,12 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
     private static bool IsNpmSelfUpdate(PackageItemViewModel row) =>
         row.Source == PackageSource.NpmGlobal && string.Equals(row.Id, "npm", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsCurrentProcessElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
 
     private void ApplyFilter()
     {
