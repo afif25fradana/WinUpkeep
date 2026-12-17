@@ -134,31 +134,6 @@ public sealed class JsonSettingsRepositoryTests : IDisposable
     }
 
     [Fact]
-    public void AppSettings_DeepCopy_DeepCopiesCollectionsAndOverridesBooleans()
-    {
-        var original = new AppSettings(
-            version: 2,
-            ignoredPackages: ["WinGet:Git.Git"],
-            protectedNpxHashes: ["abc123"],
-            autoCheckOnLaunch: true,
-            includeUnknownWinGet: false);
-
-        var cloned = original.DeepCopy(includeUnknownWinGet: true, autoCheckOnLaunch: false);
-
-        Assert.Equal(2, cloned.Version);
-        Assert.True(cloned.IncludeUnknownWinGet);
-        Assert.False(cloned.AutoCheckOnLaunch);
-        Assert.Contains("winget:git.git", cloned.IgnoredPackages);
-        Assert.Contains("ABC123", cloned.ProtectedNpxHashes);
-
-        cloned.IgnoredPackages.Add("WinGet:Extra");
-        cloned.ProtectedNpxHashes.Add("extra");
-
-        Assert.DoesNotContain("WinGet:Extra", original.IgnoredPackages);
-        Assert.DoesNotContain("extra", original.ProtectedNpxHashes);
-    }
-
-    [Fact]
     public void AppSettings_WithExpression_DeepCopiesCollectionsAndPreservesOrdinalIgnoreCase()
     {
         var original = new AppSettings(

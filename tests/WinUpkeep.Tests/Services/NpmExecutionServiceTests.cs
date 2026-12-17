@@ -212,21 +212,6 @@ public sealed class NpmExecutionServiceTests
     }
 
     [Fact]
-    public void OrderBatchWithSelfUpdateLast_EnsuresNpmIsIsolatedAtEnd()
-    {
-        var pkgNpm = CreatePackage("npm", "10.0.0", "10.2.0");
-        var pkgTs = CreatePackage("typescript", "5.0.0", "5.3.3");
-        var pkgEslint = CreatePackage("eslint", "8.0.0", "8.50.0");
-
-        var ordered = NpmExecutionService.OrderBatchWithSelfUpdateLast(new[] { pkgNpm, pkgTs, pkgEslint });
-
-        Assert.Equal(3, ordered.Count);
-        Assert.Equal("typescript", ordered[0].Id);
-        Assert.Equal("eslint", ordered[1].Id);
-        Assert.Equal("npm", ordered[2].Id);
-    }
-
-    [Fact]
     public async Task UpgradePackageAsync_WhenNodeExeThrowsWin32Exception_FallsBackToCmdExeOnWindows()
     {
         var fakeRunner = new FakeProcessRunner((file, args) =>

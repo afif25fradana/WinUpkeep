@@ -1946,4 +1946,41 @@ public sealed class UpdatesTabViewModelTests
         Assert.Equal(PackageStatus.Cancelled, vm.Packages.Single(r => r.Id == "Cancelled.Pkg").Status);
         Assert.Contains(_log.Items, e => e.IsError && e.Message.Contains("npm packages were skipped"));
     }
+
+    [Fact]
+    public async Task UpdateSelected_WhileIsBusy_IsIgnoredWithoutOverwritingBatchState()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var winGetExec = new FakePackageExecutionService(PackageSource.WinGet);
+        CancellationToken capturedCt = default;
+
+        _elevated.BatchHandlerAsync = async (_, _, _, ct) =>
+        {
+            capturedCt = ct;
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return new Dictionary<string, UpgradeResult>();
+        };
+
+        var vm = CreateVm(
+            discovery: new IUpdateDiscoveryService[] { WinGetDiscovery(TestData.WinGet("Git.Git")) },
+            execution: new IPackageExecutionService[] { winGetExec });
+
+        await vm.CheckUpdatesCommand.ExecuteAsync(null);
+        var firstBatch = vm.UpdateAllElevatedCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await vm.UpdateSelectedCommand.ExecuteAsync(null);
+
+        Assert.Empty(winGetExec.Invocations);
+        Assert.True(vm.IsBusy);
+        Assert.False(capturedCt.IsCancellationRequested);
+
+        vm.CancelCommand.Execute(null);
+        await firstBatch.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(capturedCt.IsCancellationRequested);
+        Assert.False(vm.IsBusy);
+        Assert.Equal(1, _elevated.CallCount);
+    }
 }

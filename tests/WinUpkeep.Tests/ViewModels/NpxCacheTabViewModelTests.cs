@@ -95,7 +95,6 @@ public sealed class NpxCacheTabViewModelTests
 
         Assert.Single(vm.Items);
         Assert.True(row.IsLockedByRunningProcess);
-        Assert.False(row.IsSelected);
     }
 
     [Fact]

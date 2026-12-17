@@ -7,7 +7,6 @@ public static class WinGetCliParser
 {
     private enum TableSection
     {
-        None,
         Upgrades,
         ExplicitTargeting,
         Pinned
@@ -132,7 +131,6 @@ public static class WinGetCliParser
     {
         int name = headerLine.IndexOf("Name", StringComparison.OrdinalIgnoreCase);
         int id = headerLine.IndexOf("Id", StringComparison.OrdinalIgnoreCase);
-        if (id < 0) id = headerLine.IndexOf("ID", StringComparison.Ordinal);
         int version = headerLine.IndexOf("Version", StringComparison.OrdinalIgnoreCase);
         int available = headerLine.IndexOf("Available", StringComparison.OrdinalIgnoreCase);
         int source = headerLine.IndexOf("Source", StringComparison.OrdinalIgnoreCase);

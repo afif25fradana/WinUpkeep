@@ -613,6 +613,11 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
 
     private async Task RunBatchAsync(Func<CancellationToken, Task> body)
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         CancellationTokenSource? batchCts = null;
         IsBusy = true;
 
@@ -808,10 +813,5 @@ public sealed partial class UpdatesTabViewModel : ObservableObject
                 row.IsSelected = isSelected;
             }
         }
-    }
-
-    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
     }
 }

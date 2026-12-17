@@ -1,7 +1,3 @@
-using System.Runtime.CompilerServices;
-
-[assembly: InternalsVisibleTo("WinUpkeep.Tests")]
-
 namespace WinUpkeep.Core.Services;
 
 using System.ComponentModel;
@@ -268,50 +264,35 @@ public sealed class NpxCacheService : INpxCacheService
             bool isAlreadyDeleting = canonicalTarget.EndsWith(".deleting", StringComparison.OrdinalIgnoreCase);
             string pathToPrune = canonicalTarget;
 
-            if (!isAlreadyDeleting)
+            try
             {
-                string tempDeletingPath = Path.Combine(canonicalRoot, $"{hash}.{Guid.NewGuid():N}.deleting");
-
-                try
+                if (!isAlreadyDeleting)
                 {
+                    string tempDeletingPath = Path.Combine(canonicalRoot, $"{hash}.{Guid.NewGuid():N}.deleting");
                     Directory.Move(canonicalTarget, tempDeletingPath);
                     pathToPrune = tempDeletingPath;
                 }
-                catch (IOException)
-                {
-                    progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Directory is locked by a running process.", IsError: true));
-                    return NpxDeleteStatus.LockedInUse;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Access denied to directory.", IsError: true));
-                    return NpxDeleteStatus.LockedInUse;
-                }
-                catch (Exception ex)
-                {
-                    progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, $"Unexpected error while staging deletion: {ex.Message}", IsError: true));
-                    return NpxDeleteStatus.Failed;
-                }
-            }
 
-            // No cancellation check after the rename: a cancel here would orphan the .deleting directory
+                // No cancellation check after the rename: a cancel here would orphan the .deleting directory
 
-            // Recursive deletion with nested reparse-point pre-unlink and attribute stripping
-            try
-            {
+                // Recursive deletion with nested reparse-point pre-unlink and attribute stripping
                 PrepareDirectoryForDeletion(pathToPrune);
                 Directory.Delete(pathToPrune, recursive: true);
                 progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Cache directory pruned successfully."));
                 return NpxDeleteStatus.Deleted;
             }
+            catch (DirectoryNotFoundException)
+            {
+                return NpxDeleteStatus.NotFound;
+            }
             catch (IOException)
             {
-                progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Files locked during deletion.", IsError: true));
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Directory or files locked during deletion.", IsError: true));
                 return NpxDeleteStatus.LockedInUse;
             }
             catch (UnauthorizedAccessException)
             {
-                progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Access denied during file deletion.", IsError: true));
+                progress?.Report(new OperationLogEvent(DateTime.UtcNow, hash, "Access denied during deletion.", IsError: true));
                 return NpxDeleteStatus.LockedInUse;
             }
             catch (Exception ex)
@@ -402,9 +383,13 @@ public sealed class NpxCacheService : INpxCacheService
 
     private static void PrepareDirectoryForDeletion(string targetPath)
     {
-        if (Directory.Exists(targetPath))
+        try
         {
-            ClearReadOnlyAndHiddenIfPresent(targetPath);
+            ClearAttributesIfPresent(targetPath, File.GetAttributes(targetPath), FileAttributes.ReadOnly | FileAttributes.Hidden);
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return;
         }
 
         var options = new EnumerationOptions
@@ -445,20 +430,13 @@ public sealed class NpxCacheService : INpxCacheService
                 if ((attrs & FileAttributes.ReparsePoint) != 0)
                 {
                     // Never recurse into a junction or symlink; unlink it before Directory.Delete runs (dotnet/runtime#86249).
-                    UnlinkReparsePoint(entry.FullName, (attrs & FileAttributes.Directory) != 0);
+                    UnlinkReparsePoint(entry.FullName, attrs);
                     continue;
                 }
 
-                if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
+                if (!ClearAttributesIfPresent(entry.FullName, attrs, FileAttributes.ReadOnly | FileAttributes.Hidden))
                 {
-                    try
-                    {
-                        File.SetAttributes(entry.FullName, attrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
-                    }
-                    catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 if (entry is DirectoryInfo subDir)
@@ -469,67 +447,44 @@ public sealed class NpxCacheService : INpxCacheService
         }
     }
 
-    private static void ClearReadOnlyAndHiddenIfPresent(string path)
+    private static bool ClearAttributesIfPresent(string path, FileAttributes attrs, FileAttributes flagsToClear)
     {
+        if ((attrs & flagsToClear) == 0)
+        {
+            return true;
+        }
+
         try
         {
-            var attrs = File.GetAttributes(path);
-            if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden)) != 0)
+            File.SetAttributes(path, attrs & ~flagsToClear);
+            return true;
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static void UnlinkReparsePoint(string path, FileAttributes attrs)
+    {
+        if (!ClearAttributesIfPresent(path, attrs, FileAttributes.ReadOnly))
+        {
+            return;
+        }
+
+        try
+        {
+            if ((attrs & FileAttributes.Directory) != 0)
             {
-                File.SetAttributes(path, attrs & ~(FileAttributes.ReadOnly | FileAttributes.Hidden));
+                Directory.Delete(path, recursive: false);
+            }
+            else
+            {
+                File.Delete(path);
             }
         }
         catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
         {
-        }
-    }
-
-    private static void UnlinkReparsePoint(string path, bool isDirectory)
-    {
-        try
-        {
-            DeleteReparseEntry(path, isDirectory);
-        }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
-        {
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            FileAttributes attrs;
-            try
-            {
-                attrs = File.GetAttributes(path);
-            }
-            catch (Exception missing) when (missing is DirectoryNotFoundException or FileNotFoundException)
-            {
-                return;
-            }
-
-            if ((attrs & FileAttributes.ReadOnly) == 0)
-            {
-                throw;
-            }
-
-            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
-            try
-            {
-                DeleteReparseEntry(path, isDirectory);
-            }
-            catch (Exception missing) when (missing is DirectoryNotFoundException or FileNotFoundException)
-            {
-            }
-        }
-    }
-
-    private static void DeleteReparseEntry(string path, bool isDirectory)
-    {
-        if (isDirectory)
-        {
-            Directory.Delete(path, recursive: false);
-        }
-        else
-        {
-            File.Delete(path);
         }
     }
 }

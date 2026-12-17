@@ -107,50 +107,56 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
     {
         const int WingetMultipleApplicationsFound = unchecked((int)0x8A150016); // -1978335210
 
+        PackageItem ManualUpgrade(string error) => item with
+        {
+            Status = PackageStatus.ManualUpgradeRequired,
+            ErrorMessage = error
+        };
+
         var prefix = item.Id.TrimEnd('…', '.', ' ');
-        if (string.IsNullOrWhiteSpace(prefix) ||
-            !WinGetExecutionService.IsValidPackageId(prefix) ||
+        if (!WinGetExecutionService.IsValidPackageId(prefix) ||
             (!string.IsNullOrEmpty(item.SourceName) && !WinGetExecutionService.IsValidSourceName(item.SourceName)))
         {
-            return item with
-            {
-                Status = PackageStatus.ManualUpgradeRequired,
-                ErrorMessage = "Unable to resolve truncated WinGet ID"
-            };
+            return ManualUpgrade("Unable to resolve truncated WinGet ID");
         }
 
         var wingetExe = WinGetExecutionService.ResolveWinGetExe();
-        var listArgs = new List<string> { "list", "--id", prefix };
-        if (!string.IsNullOrEmpty(item.SourceName))
-        {
-            listArgs.Add("--source");
-            listArgs.Add(item.SourceName);
-        }
 
-        listArgs.AddRange(new[]
+        async Task<ProcessResult?> RunWinGetQueryAsync(params string[] verbAndTarget)
         {
-            "--accept-source-agreements",
-            "--disable-interactivity",
-            "--output-locale", "en-US"
-        });
-
-        ProcessResult listResult;
-        try
-        {
-            listResult = await _processRunner.RunAsync(
-                wingetExe,
-                listArgs,
-                workingDirectory: Environment.SystemDirectory,
-                timeout: TimeSpan.FromSeconds(30),
-                ct: ct);
-        }
-        catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
-        {
-            return item with
+            var args = new List<string>(verbAndTarget);
+            if (!string.IsNullOrEmpty(item.SourceName))
             {
-                Status = PackageStatus.ManualUpgradeRequired,
-                ErrorMessage = "WinGet binary not available"
-            };
+                args.Add("--source");
+                args.Add(item.SourceName);
+            }
+
+            args.AddRange(
+            [
+                "--accept-source-agreements",
+                "--disable-interactivity",
+                "--output-locale", "en-US"
+            ]);
+
+            try
+            {
+                return await _processRunner.RunAsync(
+                    wingetExe,
+                    args,
+                    workingDirectory: Environment.SystemDirectory,
+                    timeout: TimeSpan.FromSeconds(30),
+                    ct: ct);
+            }
+            catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        var listResult = await RunWinGetQueryAsync("list", "--id", prefix);
+        if (listResult is null)
+        {
+            return ManualUpgrade("WinGet binary not available");
         }
 
         var candidates = listResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(listResult.StandardOutput)
@@ -165,46 +171,15 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
 
         if (isAmbiguous)
         {
-            return item with
-            {
-                Status = PackageStatus.ManualUpgradeRequired,
-                ErrorMessage = "Ambiguous truncated WinGet ID"
-            };
+            return ManualUpgrade("Ambiguous truncated WinGet ID");
         }
 
         if (candidates.Count == 0)
         {
-            var showArgs = new List<string> { "show", prefix };
-            if (!string.IsNullOrEmpty(item.SourceName))
+            var showResult = await RunWinGetQueryAsync("show", prefix);
+            if (showResult is null)
             {
-                showArgs.Add("--source");
-                showArgs.Add(item.SourceName);
-            }
-
-            showArgs.AddRange(new[]
-            {
-                "--accept-source-agreements",
-                "--disable-interactivity",
-                "--output-locale", "en-US"
-            });
-
-            ProcessResult showResult;
-            try
-            {
-                showResult = await _processRunner.RunAsync(
-                    wingetExe,
-                    showArgs,
-                    workingDirectory: Environment.SystemDirectory,
-                    timeout: TimeSpan.FromSeconds(30),
-                    ct: ct);
-            }
-            catch (Exception ex) when (ex is Win32Exception or FileNotFoundException)
-            {
-                return item with
-                {
-                    Status = PackageStatus.ManualUpgradeRequired,
-                    ErrorMessage = "WinGet binary not available"
-                };
+                return ManualUpgrade("WinGet binary not available");
             }
 
             if (showResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(showResult.StandardOutput))
@@ -235,20 +210,12 @@ public sealed class WinGetDiscoveryService : IUpdateDiscoveryService
 
                 if (showAmbiguous)
                 {
-                    return item with
-                    {
-                        Status = PackageStatus.ManualUpgradeRequired,
-                        ErrorMessage = "Ambiguous truncated WinGet ID"
-                    };
+                    return ManualUpgrade("Ambiguous truncated WinGet ID");
                 }
             }
         }
 
-        return item with
-        {
-            Status = PackageStatus.ManualUpgradeRequired,
-            ErrorMessage = "Unable to resolve truncated WinGet ID"
-        };
+        return ManualUpgrade("Unable to resolve truncated WinGet ID");
     }
 
     private static (PackageItem? Resolved, bool Ambiguous) MatchCandidate(

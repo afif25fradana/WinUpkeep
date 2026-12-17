@@ -20,8 +20,6 @@ public sealed class FakeElevatedExecutionService : IElevatedExecutionService
         CancellationToken,
         Task<IReadOnlyDictionary<string, UpgradeResult>>>? BatchHandlerAsync { get; set; }
 
-    public IProgress<(string PackageId, PackageStatus Status, string? Error)>? LastStatusProgress { get; private set; }
-
     public async Task<IReadOnlyDictionary<string, UpgradeResult>> RunWinGetBatchElevatedAsync(
         IReadOnlyList<PackageItem> packages,
         IProgress<OperationLogEvent>? progress = null,
@@ -32,7 +30,6 @@ public sealed class FakeElevatedExecutionService : IElevatedExecutionService
 
         CallCount++;
         Batches.Add(packages);
-        LastStatusProgress = statusProgress;
 
         if (BatchHandlerAsync is not null)
         {

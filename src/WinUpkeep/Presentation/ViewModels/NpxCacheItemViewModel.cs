@@ -7,9 +7,6 @@ using WinUpkeep.Core.Models;
 public sealed partial class NpxCacheItemViewModel : ObservableObject
 {
     [ObservableProperty]
-    private bool _isSelected;
-
-    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsIdleCached))]
     private bool _isProtected;
 
@@ -29,7 +26,6 @@ public sealed partial class NpxCacheItemViewModel : ObservableObject
     public NpxCacheItem Model { get; }
 
     public string Hash => Model.Hash;
-    public string DirectoryPath => Model.DirectoryPath;
     public IReadOnlyList<string> Packages => Model.Packages;
     public long TotalSizeBytes => Model.TotalSizeBytes;
     public DateTime LastAccessedUtc => Model.LastAccessedUtc;

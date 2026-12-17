@@ -72,7 +72,13 @@ public partial class App : Application
 
         // Deliberately not awaited: the window shows first and discovery fills in behind it.
         // AutoCheckOnLaunch is honoured inside UpdatesTabViewModel.InitializeAsync.
-        _ = RunStartupInitializationAsync(updates, npxCache, log, startupCts, settingsRepository);
+        _ = RunStartupInitializationAsync(
+            updates,
+            npxCache,
+            log,
+            startupCts,
+            () => Interlocked.CompareExchange(ref _startupCts, null, startupCts),
+            settingsRepository);
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -110,20 +116,6 @@ public partial class App : Application
         {
         }
     }
-
-    private Task RunStartupInitializationAsync(
-        UpdatesTabViewModel updates,
-        NpxCacheTabViewModel npxCache,
-        IProgress<OperationLogEvent> log,
-        CancellationTokenSource startupCts,
-        JsonSettingsRepository? settingsRepository = null) =>
-        RunStartupInitializationAsync(
-            updates,
-            npxCache,
-            log,
-            startupCts,
-            () => Interlocked.CompareExchange(ref _startupCts, null, startupCts),
-            settingsRepository);
 
     internal static async Task RunStartupInitializationAsync(
         UpdatesTabViewModel updates,

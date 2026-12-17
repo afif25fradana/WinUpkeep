@@ -56,7 +56,7 @@ public sealed class JsonSettingsRepository : ISettingsRepository
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await SaveCoreAsync(settings.DeepCopy(), ct).ConfigureAwait(false);
+            await SaveCoreAsync(settings with { }, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -72,10 +72,10 @@ public sealed class JsonSettingsRepository : ISettingsRepository
         try
         {
             var current = await LoadCoreAsync(ct).ConfigureAwait(false);
-            var updated = mutator(current.DeepCopy()) ?? throw new InvalidOperationException("Settings mutator returned null.");
-            var toSave = updated.DeepCopy();
+            var updated = mutator(current) ?? throw new InvalidOperationException("Settings mutator returned null.");
+            var toSave = updated with { };
             await SaveCoreAsync(toSave, ct).ConfigureAwait(false);
-            return toSave.DeepCopy();
+            return toSave;
         }
         finally
         {
@@ -92,7 +92,7 @@ public sealed class JsonSettingsRepository : ISettingsRepository
 
         await using var stream = new FileStream(_settingsFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
         var settings = await JsonSerializer.DeserializeAsync<AppSettings>(stream, JsonOptions, ct).ConfigureAwait(false);
-        return (settings ?? new AppSettings()).DeepCopy();
+        return settings ?? new AppSettings();
     }
 
     private async Task SaveCoreAsync(AppSettings settings, CancellationToken ct)

@@ -236,7 +236,6 @@ public sealed class PipeServer : IElevatedExecutionService
 
             if (winner == connectTask)
             {
-                ObserveTask(exitTask);
                 try
                 {
                     await connectTask.ConfigureAwait(false);
@@ -253,7 +252,6 @@ public sealed class PipeServer : IElevatedExecutionService
                 }
             }
 
-            ObserveTask(connectTask);
             int exitCode;
             try
             {
@@ -308,12 +306,6 @@ public sealed class PipeServer : IElevatedExecutionService
         {
             throw new InvalidOperationException(
                 $"Unexpected message '{firstMessage.GetType().Name}' received during IPC handshake.");
-        }
-
-        if (auth.ProtocolVersion != IpcProtocolDefaults.ProtocolVersion)
-        {
-            throw new InvalidOperationException(
-                $"Unsupported elevated worker protocol version '{auth.ProtocolVersion}'.");
         }
 
         byte[] expectedBytes = Encoding.UTF8.GetBytes(expectedAuthToken);

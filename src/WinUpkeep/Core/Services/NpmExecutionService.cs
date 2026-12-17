@@ -30,16 +30,6 @@ public sealed class NpmExecutionService : IPackageExecutionService
         _executionTimeout = executionTimeout ?? DefaultExecutionTimeout;
     }
 
-    public static IReadOnlyList<PackageItem> OrderBatchWithSelfUpdateLast(IEnumerable<PackageItem> packages)
-    {
-        ArgumentNullException.ThrowIfNull(packages);
-        var list = packages.ToList();
-        var nonNpm = list.Where(p => !string.Equals(p.Id, "npm", StringComparison.OrdinalIgnoreCase)).ToList();
-        var npmList = list.Where(p => string.Equals(p.Id, "npm", StringComparison.OrdinalIgnoreCase)).ToList();
-        nonNpm.AddRange(npmList);
-        return nonNpm;
-    }
-
     public async Task<UpgradeResult> UpgradePackageAsync(
         PackageItem package,
         bool interactive = false,
@@ -78,13 +68,7 @@ public sealed class NpmExecutionService : IPackageExecutionService
         // keeping the cmd.exe /d /s /c fallback argument safe (CVE-2024-24576).
         var invocations = NodeCliResolution.GetInvocations(_nodeResolver, new[] { "install", "-g", targetSpec });
 
-        var stdoutProgress = progress != null
-            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line)))
-            : null;
-
-        var stderrProgress = progress != null
-            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line, IsError: true)))
-            : null;
+        var (stdoutProgress, stderrProgress) = ActionProgress.ForOperationLog(progress, package.Id);
 
         string lastFileName = "cmd.exe";
 
@@ -142,10 +126,5 @@ public sealed class NpmExecutionService : IPackageExecutionService
         var notFoundMsg = $"Executable '{lastFileName}' not found on system PATH.";
         progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, notFoundMsg, IsError: true));
         return new UpgradeResult(PackageStatus.Failed, -1, notFoundMsg);
-    }
-
-    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
     }
 }

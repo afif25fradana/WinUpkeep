@@ -114,7 +114,6 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
                 if (row is not null)
                 {
                     row.IsLockedByRunningProcess = true;
-                    row.IsSelected = false;
                 }
             }
 
@@ -188,7 +187,6 @@ public sealed partial class NpxCacheTabViewModel : ObservableObject
 
                 case NpxDeleteStatus.LockedInUse:
                     row.IsLockedByRunningProcess = true;
-                    row.IsSelected = false;
                     ErrorMessage = $"Cache entry {row.Hash} is in use by a running process and cannot be deleted.";
                     break;
 

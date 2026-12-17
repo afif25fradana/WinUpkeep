@@ -469,9 +469,4 @@ public sealed class ElevatedWorkerHandler
             // Fatal log is best-effort diagnostics on pre-pipe failures.
         }
     }
-
-    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
-    }
 }

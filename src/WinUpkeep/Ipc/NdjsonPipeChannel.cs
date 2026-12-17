@@ -7,6 +7,7 @@ using System.Text.Json;
 public sealed class NdjsonPipeChannel : IAsyncDisposable
 {
     private const int CarryBufferSize = 4096;
+    private static readonly SearchValues<byte> AsciiWhitespace = SearchValues.Create(" \t\r\n"u8);
 
     private readonly Stream _readStream;
     private readonly Stream _writeStream;
@@ -154,7 +155,7 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
             frameSpan = frameSpan[..^1];
         }
 
-        if (IsNullOrAsciiWhitespace(frameSpan))
+        if (!frameSpan.ContainsAnyExcept(AsciiWhitespace))
         {
             throw new InvalidDataException("Empty or whitespace-only IPC frame is not allowed.");
         }
@@ -170,26 +171,8 @@ public sealed class NdjsonPipeChannel : IAsyncDisposable
             throw new InvalidDataException("IPC frame is missing a valid polymorphic 'type' discriminator.", ex);
         }
 
-        if (message is null)
-        {
-            throw new InvalidDataException("IPC frame deserialized to null.");
-        }
-
         PipeContracts.Validate(message);
-        return message;
-    }
-
-    private static bool IsNullOrAsciiWhitespace(ReadOnlySpan<byte> span)
-    {
-        foreach (byte b in span)
-        {
-            if (b is not ((byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return message!;
     }
 
     public async ValueTask DisposeAsync()

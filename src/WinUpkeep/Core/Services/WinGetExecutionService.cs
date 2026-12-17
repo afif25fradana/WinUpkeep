@@ -132,13 +132,7 @@ public sealed class WinGetExecutionService : IPackageExecutionService
             arguments.Add(package.SourceName);
         }
 
-        var stdoutProgress = progress != null
-            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line)))
-            : null;
-
-        var stderrProgress = progress != null
-            ? new ActionProgress<string>(line => progress.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, line, IsError: true)))
-            : null;
+        var (stdoutProgress, stderrProgress) = ActionProgress.ForOperationLog(progress, package.Id);
 
         try
         {
@@ -204,10 +198,5 @@ public sealed class WinGetExecutionService : IPackageExecutionService
             progress?.Report(new OperationLogEvent(DateTime.UtcNow, package.Id, msg, IsError: true));
             return new UpgradeResult(PackageStatus.Failed, -1, msg);
         }
-    }
-
-    private sealed class ActionProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
     }
 }

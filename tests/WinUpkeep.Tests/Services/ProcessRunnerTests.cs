@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Services;
 using Xunit;
 
@@ -25,7 +26,7 @@ public sealed class ProcessRunnerTests
     {
         var runner = new ProcessRunner();
         var stdoutLines = new ConcurrentQueue<string>();
-        var progress = new SyncProgress<string>(line => stdoutLines.Enqueue(line));
+        var progress = new ActionProgress<string>(line => stdoutLines.Enqueue(line));
 
         var result = await runner.RunAsync(
             "cmd.exe",
@@ -35,11 +36,6 @@ public sealed class ProcessRunnerTests
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("line1", stdoutLines);
         Assert.Contains("line2", stdoutLines);
-    }
-
-    private sealed class SyncProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
     }
 
     [Fact]
@@ -80,7 +76,7 @@ public sealed class ProcessRunnerTests
     {
         var runner = new ProcessRunner();
         var stderrLines = new ConcurrentQueue<string>();
-        var stderrProgress = new SyncProgress<string>(line => stderrLines.Enqueue(line));
+        var stderrProgress = new ActionProgress<string>(line => stderrLines.Enqueue(line));
         var sw = Stopwatch.StartNew();
 
         var result = await runner.RunAsync(
@@ -184,7 +180,7 @@ public sealed class ProcessRunnerTests
     {
         var runner = new ProcessRunner();
         var stderrLines = new ConcurrentQueue<string>();
-        var stderrProgress = new SyncProgress<string>(line => stderrLines.Enqueue(line));
+        var stderrProgress = new ActionProgress<string>(line => stderrLines.Enqueue(line));
 
         var result = await runner.RunAsync(
             "cmd.exe",

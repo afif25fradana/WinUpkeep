@@ -36,8 +36,6 @@ public sealed partial class PackageItemViewModel : ObservableObject
     public string Name => Model.Name;
     public string InstalledVersion => Model.InstalledVersion;
     public string AvailableVersion => Model.AvailableVersion;
-    public string? WantedVersion => Model.WantedVersion;
-    public string? SourceName => Model.SourceName;
     public bool RequiresExplicitTarget => Model.RequiresExplicitTarget;
     public bool IsMajorUpdate => Model.IsMajorUpdate;
     public string CompositeKey => Model.CompositeKey;

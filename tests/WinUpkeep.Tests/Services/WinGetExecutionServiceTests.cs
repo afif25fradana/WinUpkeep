@@ -2,6 +2,7 @@ namespace WinUpkeep.Tests.Services;
 
 using System.ComponentModel;
 using System.IO;
+using WinUpkeep.Core.Interfaces;
 using WinUpkeep.Core.Models;
 using WinUpkeep.Core.Services;
 using WinUpkeep.Tests.Fakes;
@@ -250,18 +251,13 @@ public sealed class WinGetExecutionServiceTests
         var service = new WinGetExecutionService(fakeRunner);
         var pkg = CreatePackage();
         var logs = new List<OperationLogEvent>();
-        var progress = new SyncProgress<OperationLogEvent>(e => logs.Add(e));
+        var progress = new ActionProgress<OperationLogEvent>(e => logs.Add(e));
 
         var result = await service.UpgradePackageAsync(pkg, progress: progress);
 
         Assert.Equal(PackageStatus.Success, result.Status);
         Assert.Contains(logs, l => l.Message.Contains("Line 1"));
         Assert.Contains(logs, l => l.Message.Contains("Line 2"));
-    }
-
-    private sealed class SyncProgress<T>(Action<T> action) : IProgress<T>
-    {
-        public void Report(T value) => action(value);
     }
 
     [Theory]

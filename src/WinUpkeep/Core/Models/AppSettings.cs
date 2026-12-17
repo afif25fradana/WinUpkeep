@@ -37,11 +37,4 @@ public sealed record AppSettings
         AutoCheckOnLaunch = original.AutoCheckOnLaunch;
         IncludeUnknownWinGet = original.IncludeUnknownWinGet;
     }
-
-    public AppSettings DeepCopy(bool? includeUnknownWinGet = null, bool? autoCheckOnLaunch = null) => new(
-        Version,
-        IgnoredPackages,
-        ProtectedNpxHashes,
-        autoCheckOnLaunch ?? AutoCheckOnLaunch,
-        includeUnknownWinGet ?? IncludeUnknownWinGet);
 }

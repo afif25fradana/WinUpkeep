@@ -10,7 +10,7 @@ public sealed class InMemorySettingsRepository : ISettingsRepository
 
     public InMemorySettingsRepository(AppSettings? settings = null)
     {
-        _settings = settings?.DeepCopy() ?? new AppSettings();
+        _settings = settings is not null ? settings with { } : new AppSettings();
     }
 
     public AppSettings Settings
@@ -19,7 +19,7 @@ public sealed class InMemorySettingsRepository : ISettingsRepository
         {
             lock (_sync)
             {
-                return _settings.DeepCopy();
+                return _settings with { };
             }
         }
     }
@@ -33,7 +33,7 @@ public sealed class InMemorySettingsRepository : ISettingsRepository
         ct.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            return Task.FromResult(_settings.DeepCopy());
+            return Task.FromResult(_settings with { });
         }
     }
 
@@ -44,7 +44,7 @@ public sealed class InMemorySettingsRepository : ISettingsRepository
         lock (_sync)
         {
             SaveCount++;
-            _settings = settings.DeepCopy();
+            _settings = settings with { };
         }
 
         return Task.CompletedTask;
@@ -64,10 +64,10 @@ public sealed class InMemorySettingsRepository : ISettingsRepository
                 throw ex;
             }
 
-            var updated = mutator(_settings.DeepCopy()) ?? throw new InvalidOperationException("Settings mutator returned null.");
+            var updated = mutator(_settings with { }) ?? throw new InvalidOperationException("Settings mutator returned null.");
             SaveCount++;
-            _settings = updated.DeepCopy();
-            return Task.FromResult(_settings.DeepCopy());
+            _settings = updated with { };
+            return Task.FromResult(_settings with { });
         }
     }
 }

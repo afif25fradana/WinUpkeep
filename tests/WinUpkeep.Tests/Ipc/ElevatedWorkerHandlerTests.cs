@@ -486,28 +486,6 @@ public sealed class ElevatedWorkerHandlerTests
             await client.ConnectAsync(TimeSpan.FromMilliseconds(50)));
     }
 
-    [Fact]
-    public async Task PipeClient_StreamConstructor_ForwardsWriteAndRead()
-    {
-        var pipe = new System.IO.Pipelines.Pipe();
-        await using var writerClient = new PipeClient(Stream.Null, pipe.Writer.AsStream(), leaveOpen: false);
-        await using var readerClient = new PipeClient(pipe.Reader.AsStream(), Stream.Null, leaveOpen: false);
-
-        await writerClient.ConnectAsync(TimeSpan.FromMilliseconds(50));
-        var expected = new LogEventMessage(
-            new DateTime(2026, 12, 1, 7, 0, 0, DateTimeKind.Utc),
-            "Git.Git",
-            "Forwarded line",
-            IsError: true);
-
-        await writerClient.WriteAsync(expected);
-        await pipe.Writer.CompleteAsync();
-
-        var actual = Assert.IsType<LogEventMessage>(await readerClient.ReadAsync());
-        Assert.Equal(expected, actual);
-        Assert.Null(await readerClient.ReadAsync());
-    }
-
     private sealed class BlockingExecutionService(
         TaskCompletionSource started,
         TaskCompletionSource? cancelled = null) : IPackageExecutionService

@@ -5,8 +5,8 @@ using System.IO.Pipes;
 
 public sealed class PipeClient : IAsyncDisposable
 {
-    private readonly string? _pipeName;
-    private readonly NamedPipeClientStream? _pipeStream;
+    private readonly string _pipeName;
+    private readonly NamedPipeClientStream _pipeStream;
     private NdjsonPipeChannel? _channel;
     private bool _disposed;
 
@@ -26,22 +26,12 @@ public sealed class PipeClient : IAsyncDisposable
             PipeOptions.Asynchronous);
     }
 
-    internal PipeClient(Stream readStream, Stream writeStream, bool leaveOpen = false)
-    {
-        _channel = new NdjsonPipeChannel(readStream, writeStream, leaveOpen);
-    }
-
     internal NdjsonPipeChannel Channel =>
         _channel ?? throw new InvalidOperationException("Pipe client is not connected.");
 
     public async Task ConnectAsync(TimeSpan timeout, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (_pipeStream is null)
-        {
-            return;
-        }
 
         if (timeout <= TimeSpan.Zero)
         {
@@ -87,7 +77,7 @@ public sealed class PipeClient : IAsyncDisposable
         {
             await _channel.DisposeAsync().ConfigureAwait(false);
         }
-        else if (_pipeStream is not null)
+        else
         {
             await _pipeStream.DisposeAsync().ConfigureAwait(false);
         }
